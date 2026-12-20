@@ -573,6 +573,90 @@ describe('Operations Scripts', () => {
       );
     });
 
+    it('resumes safely from a legacy three-table stage created by an earlier deploy wrapper', () => {
+      const preMigrationDb = createTemporaryDatabase('legacy-three-table-pre');
+      applyMigrationsBeforeGuardianInvariant(preMigrationDb, true);
+      applySql(
+        preMigrationDb,
+        `INSERT INTO "TOTPAccount"
+           ("id", "ownerDiscordUserId", "accountName", "secret", "shared", "createdAt", "updatedAt")
+           VALUES ('legacy-3-totp', 'owner', 'Legacy 3', 'enc-seed', 0,
+                   '2026-07-01T00:00:00Z', '2026-07-01T00:00:00Z');
+         INSERT INTO "Resource" ("id", "name", "mode", "apiKey")
+           VALUES ('legacy-3-res', 'Protected', 'ONE_OF_N', 'key');
+         INSERT INTO "Project" ("id", "name", "ownerId", "updatedAt")
+           VALUES ('legacy-3-proj', 'Project', 'owner', '2026-07-01T00:00:00Z');
+         INSERT INTO "Environment" ("id", "name", "slug", "projectId", "updatedAt", "resourceId")
+           VALUES ('legacy-3-env', 'Prod', 'prod', 'legacy-3-proj', '2026-07-01T00:00:00Z', 'legacy-3-res');
+         INSERT INTO "ApprovalRequest" ("id", "resourceId", "status", "context", "expiresAt")
+           VALUES ('legacy-3-req', 'legacy-3-res', 'APPROVED', '{"reason":"resume"}', NULL);
+         PRAGMA foreign_keys=OFF;
+         CREATE TABLE "_purrmission_stage_Project" AS SELECT * FROM "Project";
+         CREATE TABLE "_purrmission_stage_Resource" AS SELECT * FROM "Resource";
+         CREATE TABLE "_purrmission_stage_TOTPAccount" AS SELECT * FROM "TOTPAccount";
+         DELETE FROM "Project";
+         DELETE FROM "Resource";
+         DELETE FROM "TOTPAccount";
+         PRAGMA foreign_keys=ON;`
+      );
+
+      const preResult = runSupportedDeploy(preMigrationDb);
+      assert.equal(preResult.status, 0, `${preResult.stdout}\n${preResult.stderr}`);
+      assert.deepEqual(
+        execFileSync(
+          'sqlite3',
+          [
+            '-noheader',
+            preMigrationDb,
+            `SELECT "version" FROM "Resource" WHERE "id" = 'legacy-3-res';
+             SELECT "targetVersion" FROM "ApprovalRequest" WHERE "id" = 'legacy-3-req';
+             SELECT COUNT(*) FROM "sqlite_master" WHERE "type" = 'table' AND "name" LIKE '_purrmission_stage_%';`,
+          ],
+          { encoding: 'utf8' }
+        )
+          .trim()
+          .split('\n'),
+        ['legacy-resource-legacy-3-res', 'legacy-resource-legacy-3-res', '0']
+      );
+
+      // Post-hardening resume with only the legacy three-table stage (ApprovalRequest already migrated)
+      const postMigrationDb = createTemporaryDatabase('legacy-three-table-post');
+      assert.equal(runSupportedDeploy(postMigrationDb).status, 0);
+      applySql(
+        postMigrationDb,
+        `CREATE TABLE "_purrmission_stage_Project" AS SELECT * FROM "Project" WHERE 0;
+         CREATE TABLE "_purrmission_stage_Resource" AS SELECT * FROM "Resource" WHERE 0;
+         CREATE TABLE "_purrmission_stage_TOTPAccount" AS SELECT * FROM "TOTPAccount" WHERE 0;
+         INSERT INTO "_purrmission_stage_Project"
+           ("id", "name", "ownerId", "policyVersion", "createdAt", "updatedAt")
+           VALUES ('post-3-proj', 'Project', 'owner', 'old', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+         INSERT INTO "_purrmission_stage_Resource"
+           ("id", "name", "mode", "createdAt", "version", "totpLinkVersion")
+           VALUES ('post-3-res', 'Protected', 'ONE_OF_N', CURRENT_TIMESTAMP, 'old', 'old');
+         INSERT INTO "_purrmission_stage_TOTPAccount"
+           ("id", "ownerDiscordUserId", "accountName", "secret", "version", "createdAt", "updatedAt")
+           VALUES ('post-3-totp', 'owner', 'Legacy Post', 'enc-seed', 'old', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);`
+      );
+      const postResult = runSupportedDeploy(postMigrationDb);
+      assert.equal(postResult.status, 0, `${postResult.stdout}\n${postResult.stderr}`);
+      assert.deepEqual(
+        execFileSync(
+          'sqlite3',
+          [
+            '-noheader',
+            postMigrationDb,
+            `SELECT "version" FROM "Resource" WHERE "id" = 'post-3-res';
+             SELECT COUNT(*) FROM "TOTPAccount" WHERE "id" = 'post-3-totp';
+             SELECT COUNT(*) FROM "sqlite_master" WHERE "type" = 'table' AND "name" LIKE '_purrmission_stage_%';`,
+          ],
+          { encoding: 'utf8' }
+        )
+          .trim()
+          .split('\n'),
+        ['legacy-resource-post-3-res', '1', '0']
+      );
+    });
+
     it('fails closed when any seed-bearing recovery stage table is residual by itself', () => {
       const databasePath = createTemporaryDatabase('partial-stage');
       assert.equal(runSupportedDeploy(databasePath).status, 0);
