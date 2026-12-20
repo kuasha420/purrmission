@@ -3,7 +3,6 @@
  */
 
 import type {
-  Resource,
   Guardian,
   ApprovalRequestMetadataProjection,
   Environment,
@@ -17,23 +16,11 @@ import type {
 } from './models.js';
 import { authorizationSubjectId, validatePrincipal } from './principal.js';
 
-export interface AccessRequest {
-  resourceId: string;
-  actorDiscordId: string;
-}
-
-export interface AccessPolicyResult {
-  allowed: boolean;
-  requiresApproval: boolean;
-  reason?: string;
-}
-
 import type {
   ApprovalGrantRepository,
   ApprovalRequestRepository,
   GuardianRepository,
   ProjectRepository,
-  Repositories,
   ResourceRepository,
   TOTPRepository,
 } from './repositories.js';
@@ -51,60 +38,16 @@ export interface CapabilityRepositories {
 }
 
 export interface EffectiveGuardianRepositories {
-  guardians: Pick<
-    GuardianRepository,
-    'findByResourceId' | 'findByResourceAndUser' | 'findByUserId'
-  >;
-  projects: Pick<
-    ProjectRepository,
-    'findById' | 'findEnvironmentByResourceId' | 'listProjectsByOwner' | 'listEnvironments'
-  >;
-  resources: Pick<ResourceRepository, 'findManyByIds'>;
+  guardians: Pick<GuardianRepository, 'findByResourceId'>;
+  projects: Pick<ProjectRepository, 'findById' | 'findEnvironmentByResourceId'>;
 }
 
 /**
- * Determine if an actor can access a resource.
+ * Retrieve explicit Guardians plus canonical Project/Resource ownership recipients for
+ * notification fan-out and Owner-authorized Guardian listings.
  *
- * @deprecated Current adapters retain this compatibility function until #128/#129. It is
- * deliberately fail-closed for Guardians and approved requests: only a Resource/Project Owner may
- * receive direct protected access from this non-capability-aware API.
- */
-export async function checkAccessPolicy(
-  _resource: Resource,
-  guardians: Guardian[],
-  actorDiscordId: string,
-  _repositories?: Repositories
-): Promise<AccessPolicyResult> {
-  const isOwner = guardians.some(
-    (guardian) => guardian.discordUserId === actorDiscordId && guardian.role === 'OWNER'
-  );
-
-  if (isOwner) {
-    return {
-      allowed: true,
-      requiresApproval: false,
-      reason: 'Resource Owner has direct access',
-    };
-  }
-
-  return {
-    allowed: false,
-    requiresApproval: true,
-    reason: 'Exact capability and immutable grant evaluation required',
-  };
-}
-
-/**
- * Helper to check if approval is required.
- */
-export function requiresApproval(result: AccessPolicyResult): boolean {
-  return result.requiresApproval;
-}
-
-/**
- * Retrieve explicit Guardians plus canonical Project/Resource ownership authority.
- *
- * Project Writers are intentionally not synthesized as Guardians.
+ * This helper is NOT an authorization check (use `hasCapability` for all policy decisions).
+ * Project Writers and stale legacy linked OWNER rows are excluded.
  */
 export async function getEffectiveGuardians(
   repositories: EffectiveGuardianRepositories,
@@ -148,120 +91,6 @@ export async function getEffectiveGuardians(
   }
 
   return Array.from(guardianMap.values());
-}
-
-/**
- * Check approval authority for an explicit Guardian or canonical Project/Resource Owner.
- *
- * @deprecated Prefer hasCapability(..., 'request.decide', exactContext).
- */
-export async function isEffectiveGuardian(
-  repositories: EffectiveGuardianRepositories,
-  resourceId: string,
-  userId: string
-): Promise<boolean> {
-  // Project ownership is canonical for linked Resources. A legacy OWNER row cannot override it.
-  const environment = repositories.projects
-    ? await repositories.projects.findEnvironmentByResourceId(resourceId)
-    : null;
-  if (environment && repositories.projects) {
-    const project = await repositories.projects.findById(environment.projectId);
-    if (project) {
-      if (project.ownerId === userId) {
-        return true;
-      }
-      const explicitGuardian = await repositories.guardians.findByResourceAndUser(
-        resourceId,
-        userId
-      );
-      return explicitGuardian?.role === 'GUARDIAN';
-    }
-  }
-
-  const explicitGuardian = await repositories.guardians.findByResourceAndUser(resourceId, userId);
-  return explicitGuardian !== null;
-}
-
-/**
- * Check if a user is an effective owner of a resource.
- */
-export async function isEffectiveOwner(
-  repositories: EffectiveGuardianRepositories,
-  resourceId: string,
-  userId: string
-): Promise<boolean> {
-  // Project ownership is canonical for an environment-linked Resource.
-  const environment = repositories.projects
-    ? await repositories.projects.findEnvironmentByResourceId(resourceId)
-    : null;
-  if (environment && repositories.projects) {
-    const project = await repositories.projects.findById(environment.projectId);
-    return project?.ownerId === userId;
-  }
-
-  // Standalone Resources retain their explicit OWNER assignment.
-  let explicitGuardian = null;
-  if (repositories.guardians.findByResourceAndUser) {
-    explicitGuardian = await repositories.guardians.findByResourceAndUser(resourceId, userId);
-  } else if (repositories.guardians.findByUserId) {
-    const list = await repositories.guardians.findByUserId(userId);
-    explicitGuardian = list.find((g) => g.resourceId === resourceId) || null;
-  }
-  if (explicitGuardian && explicitGuardian.role === 'OWNER') {
-    return true;
-  }
-
-  return false;
-}
-
-/**
- * Get all resources that a user effectively guards.
- */
-export async function getGuardedResourcesForUser(
-  repositories: EffectiveGuardianRepositories,
-  userId: string,
-  query?: string
-): Promise<Resource[]> {
-  // Use a Map keyed by resourceId to deduplicate
-  const resourceMap = new Map<string, Resource>();
-
-  // 1. Get explicit guarded resources
-  const explicitGuardians = await repositories.guardians.findByUserId(userId);
-  const explicitResourceIds = (
-    await Promise.all(
-      (explicitGuardians ?? []).map(async (guardian) => {
-        if (guardian.role !== 'OWNER') return guardian.resourceId;
-        const environment = await repositories.projects.findEnvironmentByResourceId(
-          guardian.resourceId
-        );
-        if (!environment) return guardian.resourceId;
-        const project = await repositories.projects.findById(environment.projectId);
-        return project?.ownerId === userId ? guardian.resourceId : null;
-      })
-    )
-  ).filter((id): id is string => id !== null);
-
-  // 2. Resolve resources inherited via project ownership
-  const ownedProjects = repositories.projects
-    ? await repositories.projects.listProjectsByOwner(userId)
-    : [];
-  const ownedProjectEnvironments = await Promise.all(
-    ownedProjects.map((project) => repositories.projects.listEnvironments(project.id))
-  );
-  const ownedResourceIds = ownedProjectEnvironments
-    .flat()
-    .map((e) => e.resourceId)
-    .filter((id): id is string => !!id);
-
-  // Combine all resource IDs and deduplicate before querying
-  const allResourceIds = Array.from(new Set([...explicitResourceIds, ...ownedResourceIds]));
-
-  if (allResourceIds.length > 0) {
-    const resources = await repositories.resources.findManyByIds(allResourceIds, query);
-    resources.forEach((r) => resourceMap.set(r.id, r));
-  }
-
-  return Array.from(resourceMap.values());
 }
 
 /**

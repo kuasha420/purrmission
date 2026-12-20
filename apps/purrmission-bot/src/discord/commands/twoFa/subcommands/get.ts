@@ -11,6 +11,7 @@ export async function handleGet2FA(
   const accountName = interaction.options.getString('account', true);
   const getBackup = interaction.options.getBoolean('backup', false) ?? false;
   const requesterId = interaction.user.id;
+  const principal = createDiscordPrincipal(requesterId, interaction.id);
   const { totp: totpRepository } = context.repositories;
 
   // Rate Limit Check
@@ -33,17 +34,17 @@ export async function handleGet2FA(
       authoritySources: [],
       targetType: 'TOTP_ACCOUNT',
       targetId: accountName,
-      actorType: 'DISCORD_USER',
-      principalId: `discord-interaction:${interaction.id}`,
+      actorType: principal.type,
+      principalId: principal.id,
       actorId: requesterId,
-      authKind: 'DISCORD',
+      authKind: principal.authKind,
       correlationId: interaction.id,
       payload: { reason: 'Rate limit exceeded', accountName },
     });
     return;
   }
 
-  // Resolve account: personal first, then shared
+  // Resolve account: personal only (global shared-TOTP catalog removed)
   const account = await totpRepository.findMetadataByOwnerAndName(requesterId, accountName);
 
   if (!account) {
@@ -57,10 +58,7 @@ export async function handleGet2FA(
   if (getBackup) {
     let recoveryKey: string;
     try {
-      recoveryKey = await context.services.resource.revealTOTPRecoveryKey(
-        account.id,
-        createDiscordPrincipal(requesterId)
-      );
+      recoveryKey = await context.services.resource.revealTOTPRecoveryKey(account.id, principal);
     } catch (error) {
       if (error instanceof Error && error.message.includes('No recovery key')) {
         await interaction.reply({
@@ -88,10 +86,7 @@ export async function handleGet2FA(
   }
 
   // Generate TOTP code
-  const code = await context.services.resource.revealPersonalTOTPCode(
-    account.id,
-    createDiscordPrincipal(requesterId)
-  );
+  const code = await context.services.resource.revealPersonalTOTPCode(account.id, principal);
 
   await sendDmOrFallback(
     interaction,

@@ -55,6 +55,13 @@ describe('handleResourceAutocomplete', () => {
           findByUserId: async (_userId: string) => {
             return findByUserIdOverrides;
           },
+          findByResourceAndUser: async (resourceId: string, userId: string) => {
+            return (
+              findByUserIdOverrides.find(
+                (g) => g.resourceId === resourceId && g.discordUserId === userId
+              ) ?? null
+            );
+          },
         } as any,
         resources: {
           findMetadataManyByIds: async (ids: string[], query?: string) => {
@@ -63,7 +70,10 @@ describe('handleResourceAutocomplete', () => {
           },
         } as any,
         resourceFields: {
-          findByResourceId: async (_resourceId: string) => {
+          findByResourceId: async () => {
+            throw new Error('Metadata autocomplete must never decrypt secret field values');
+          },
+          findMetadataByResourceId: async (_resourceId: string) => {
             return findByResourceIdOverrides;
           },
         } as any,
@@ -143,27 +153,41 @@ describe('handleResourceAutocomplete', () => {
     assert.deepStrictEqual(respondCalls[0], [{ name: 'My Cool Resource', value: 'res-1' }]);
   });
 
-  it('should autocomplete fields for a given resource-id', async () => {
-    // Setup
+  it('should autocomplete fields via metadata only when authorized and deny unauthorized callers', async () => {
+    // Setup authorized OWNER
     mockOptions.getSubcommandGroup = () => 'fields';
     mockOptions.getSubcommand = () => 'get';
     mockOptions.getFocused = () => ({ name: 'name', value: 'pass' }) as any;
     mockOptions.getString = () => 'res-1';
 
+    findByUserIdOverrides = [
+      { resourceId: 'res-1', discordUserId: 'user-1', id: 'g1', role: 'OWNER' },
+    ];
     findByResourceIdOverrides = [
-      { name: 'password', id: 'f1', value: 'enc', resourceId: 'res-1' },
-      { name: 'username', id: 'f2', value: 'enc', resourceId: 'res-1' },
+      { name: 'password', id: 'f1', resourceId: 'res-1', version: 'v1' },
+      { name: 'username', id: 'f2', resourceId: 'res-1', version: 'v1' },
     ];
 
-    // Execute
+    // Execute as authorized owner
     await handleResourceAutocomplete(
       mockInteraction as AutocompleteInteraction,
       mockContext as CommandContext
     );
 
-    // Verify
+    // Verify metadata autocomplete succeeds without decrypting
     assert.strictEqual(respondCalls.length, 1);
     assert.deepStrictEqual(respondCalls[0], [{ name: 'password', value: 'password' }]);
+
+    // Execute as unauthorized explicit Guardian (no secret.metadata.read without pending request)
+    findByUserIdOverrides = [
+      { resourceId: 'res-1', discordUserId: 'user-1', id: 'g1', role: 'GUARDIAN' },
+    ];
+    await handleResourceAutocomplete(
+      mockInteraction as AutocompleteInteraction,
+      mockContext as CommandContext
+    );
+    assert.strictEqual(respondCalls.length, 2);
+    assert.deepStrictEqual(respondCalls[1], []);
   });
 
   it('should cap /resource register names at 100 characters', () => {
@@ -264,5 +288,87 @@ describe('handleResourceAutocomplete', () => {
       null
     );
     assert.ok(await repositories.resourceFields.findByResourceAndName(resourceId, 'EXISTING'));
+  });
+
+  it('filters stale linked OWNER rows in /resource list and passes typed principal in /resource fields add', async () => {
+    const repositories = createInMemoryRepositories();
+    const services = createServices({ repositories });
+    const project = await services.ports.createProject(
+      {
+        type: 'DISCORD_USER',
+        id: 'discord:real-owner',
+        subjectId: 'real-owner',
+        authKind: 'DISCORD',
+      },
+      { name: 'Linked Proj' }
+    );
+    const env = await services.ports.createEnvironment(
+      {
+        type: 'DISCORD_USER',
+        id: 'discord:real-owner',
+        subjectId: 'real-owner',
+        authKind: 'DISCORD',
+      },
+      { projectId: project.id, name: 'Prod', slug: 'prod' }
+    );
+    assert.ok(env.resourceId);
+    const linkedResId = env.resourceId;
+    await repositories.guardians.add({
+      resourceId: linkedResId,
+      discordUserId: 'stale-owner',
+      role: 'OWNER',
+    });
+    await repositories.guardians.add({
+      resourceId: linkedResId,
+      discordUserId: 'real-guardian',
+      role: 'GUARDIAN',
+    });
+
+    const commandContext = { repositories, services } as CommandContext;
+    const runList = async (userId: string): Promise<string> => {
+      let out = '';
+      await handleResourceCommand(
+        {
+          id: `list-${userId}`,
+          user: { id: userId },
+          options: { getSubcommandGroup: () => null, getSubcommand: () => 'list' },
+          reply: async (payload: { content: string }) => {
+            out = payload.content;
+          },
+        } as unknown as ChatInputCommandInteraction,
+        commandContext
+      );
+      return out;
+    };
+
+    assert.match(await runList('stale-owner'), /do not own or guard any resources/i);
+    assert.match(await runList('real-owner'), new RegExp(linkedResId));
+    assert.match(await runList('real-guardian'), new RegExp(linkedResId));
+
+    // Owner adding a field passes typed principal and persists field + audit
+    let addReply = '';
+    await handleResourceCommand(
+      {
+        id: 'add-corr-1',
+        user: { id: 'real-owner' },
+        options: {
+          getSubcommandGroup: () => 'fields',
+          getSubcommand: () => 'add',
+          getString: (name: string) => {
+            if (name === 'resource-id') return linkedResId;
+            if (name === 'name') return 'DB_URL';
+            if (name === 'value') return 'postgres://secret';
+            return null;
+          },
+        },
+        reply: async (payload: { content: string }) => {
+          addReply = payload.content;
+        },
+      } as unknown as ChatInputCommandInteraction,
+      commandContext
+    );
+    assert.match(addReply, /Field added successfully/i);
+    const saved = await repositories.resourceFields.findByResourceAndName(linkedResId, 'DB_URL');
+    assert.strictEqual(saved?.value, 'postgres://secret');
   });
 });

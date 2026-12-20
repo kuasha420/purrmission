@@ -1,6 +1,12 @@
 import { describe, it, beforeEach, mock } from 'node:test';
 import assert from 'node:assert';
-import { ResourceService, ApprovalService, type ServiceDependencies } from './services.js';
+import {
+  ResourceService,
+  ApprovalService,
+  createServices,
+  type ServiceDependencies,
+} from './services.js';
+import { createInMemoryRepositories } from './repositories.mock.js';
 import {
   type GuardianRepository,
   type ResourceRepository,
@@ -325,6 +331,65 @@ describe('ApprovalService', () => {
       await assert.rejects(async () => {
         await svc.recordDecision('req-1', 'APPROVE', createDiscordPrincipal('guardian-1'));
       }, /Audit service unavailable/);
+    });
+  });
+
+  describe('createTOTPDelegationConsent custody authority', () => {
+    it('allows personal custody owner to issue delegation consent and rejects non-owners', async () => {
+      const repos = createInMemoryRepositories();
+      const svcs = createServices({ repositories: repos });
+      const resOwner = createDiscordPrincipal('res-owner');
+      const totpOwner = createDiscordPrincipal('totp-owner');
+
+      const { resource } = await svcs.resource.createResource('Custody Res', resOwner);
+      const account = await svcs.resource.createTOTPAccount(
+        {
+          ownerDiscordUserId: 'totp-owner',
+          accountName: 'Custody OTP',
+          secret: 'JBSWY3DPEHPK3PXP',
+        },
+        totpOwner
+      );
+      const linkConsent = await svcs.resource.createTOTPLinkConsent(
+        account.id,
+        resource.id,
+        totpOwner,
+        'res-owner',
+        {
+          allowDelegation: true,
+          allowedOperations: ['totp.code.read'],
+          allowedAuthFamilies: ['DISCORD'],
+          allowedAudiences: ['purrmission-bot'],
+          maxGrantTtlSeconds: 300,
+        }
+      );
+      await svcs.resource.linkTOTPAccount(resource.id, account.id, resOwner, linkConsent.id);
+
+      await assert.rejects(
+        svcs.resource.createTOTPDelegationConsent(
+          {
+            resourceId: resource.id,
+            requesterId: 'requester-1',
+            operation: 'totp.code.read',
+            authFamily: 'DISCORD',
+            audience: 'purrmission-bot',
+          },
+          resOwner
+        ),
+        /Only the personal owner/i
+      );
+
+      const delegation = await svcs.resource.createTOTPDelegationConsent(
+        {
+          resourceId: resource.id,
+          requesterId: 'requester-1',
+          operation: 'totp.code.read',
+          authFamily: 'DISCORD',
+          audience: 'purrmission-bot',
+        },
+        totpOwner
+      );
+      assert.strictEqual(delegation.ownerDiscordUserId, 'totp-owner');
     });
   });
 });

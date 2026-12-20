@@ -17,12 +17,30 @@ export async function handleResourceIdAutocomplete(
   const userId = interaction.user.id;
 
   const assignments = await context.repositories.guardians.findByUserId(userId);
-  if (assignments.length === 0) {
+  const validAssignments = (
+    await Promise.all(
+      assignments.map(async (assignment) => {
+        if (assignment.role !== 'OWNER' || !context.repositories.projects) {
+          return assignment;
+        }
+        const linkedEnv = await context.repositories.projects.findEnvironmentByResourceId(
+          assignment.resourceId
+        );
+        if (!linkedEnv) {
+          return assignment;
+        }
+        const project = await context.repositories.projects.findById(linkedEnv.projectId);
+        return project?.ownerId === userId ? assignment : null;
+      })
+    )
+  ).filter((g): g is NonNullable<typeof g> => g !== null);
+
+  if (validAssignments.length === 0) {
     await interaction.respond([]);
     return true;
   }
 
-  const resourceIds = [...new Set(assignments.map((a) => a.resourceId))];
+  const resourceIds = [...new Set(validAssignments.map((a) => a.resourceId))];
   const resources = await context.repositories.resources.findMetadataManyByIds(resourceIds);
 
   const filteredResources = query

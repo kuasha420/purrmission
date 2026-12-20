@@ -10,8 +10,11 @@ import {
 import {
   PrismaApprovalGrantRepository,
   PrismaApprovalRequestRepository,
+  PrismaResourceFieldRepository,
   PrismaResourceRepository,
+  PrismaTOTPRepository,
 } from './repositories.js';
+import { encryptValue } from '../infra/crypto.js';
 import type { TOTPLinkEnvelope } from './models.js';
 
 describe('Prisma repository domain adapters', () => {
@@ -183,6 +186,106 @@ describe('Prisma repository domain adapters', () => {
       assert.deepStrictEqual(mapped.constraints, { singleUse: true });
       assert.deepStrictEqual(mapped.resolverEvidence, { channelId: 'chan-1' });
       assert.strictEqual(mapped.consumedAt, null);
+    });
+  });
+
+  describe('Transaction client forwarding in TOTP and ResourceField lookups', () => {
+    it('routes findDelegationConsentById through tx when provided and prisma otherwise', async () => {
+      const now = new Date('2026-08-01T00:00:00Z');
+      const consentRow = {
+        id: 'consent-1',
+        resourceId: 'res-1',
+        totpAccountId: 'totp-1',
+        operation: 'totp.code.read',
+        requesterId: 'req-1',
+        ownerDiscordUserId: 'owner-1',
+        authFamily: 'DISCORD',
+        audience: 'purrmission-bot',
+        accountVersion: 'v1',
+        linkVersion: 'lv1',
+        maxGrantExpiresAt: now,
+        expiresAt: now,
+        usedAt: null,
+        createdAt: now,
+      };
+      let prismaCalls = 0;
+      let txCalls = 0;
+      const mockPrisma = {
+        tOTPDelegationConsent: {
+          findUnique: async () => {
+            prismaCalls += 1;
+            return consentRow;
+          },
+        },
+      } as unknown as PrismaClient;
+      const mockTx = {
+        tOTPDelegationConsent: {
+          findUnique: async () => {
+            txCalls += 1;
+            return consentRow;
+          },
+        },
+      } as unknown as Prisma.TransactionClient;
+
+      const repo = new PrismaTOTPRepository(mockPrisma);
+      assert.strictEqual((await repo.findDelegationConsentById('consent-1'))?.id, 'consent-1');
+      assert.strictEqual(
+        (await repo.findDelegationConsentById('consent-1', mockTx))?.id,
+        'consent-1'
+      );
+      assert.strictEqual(prismaCalls, 1);
+      assert.strictEqual(txCalls, 1);
+    });
+
+    it('routes ResourceField findByResourceAndName and findMetadataByResourceAndName through tx when provided', async () => {
+      const now = new Date('2026-08-01T00:00:00Z');
+      const encryptedRow = {
+        id: 'field-1',
+        resourceId: 'res-1',
+        name: 'API_KEY',
+        value: encryptValue('plain-secret'),
+        version: 'fv1',
+        createdAt: now,
+        updatedAt: now,
+      };
+      let prismaCalls = 0;
+      let txCalls = 0;
+      const mockPrisma = {
+        resourceField: {
+          findUnique: async () => {
+            prismaCalls += 1;
+            return encryptedRow;
+          },
+        },
+      } as unknown as PrismaClient;
+      const mockTx = {
+        resourceField: {
+          findUnique: async () => {
+            txCalls += 1;
+            return encryptedRow;
+          },
+        },
+      } as unknown as Prisma.TransactionClient;
+
+      const repo = new PrismaResourceFieldRepository(mockPrisma);
+      assert.strictEqual(
+        (await repo.findByResourceAndName('res-1', 'API_KEY'))?.value,
+        'plain-secret'
+      );
+      assert.strictEqual(
+        (await repo.findByResourceAndName('res-1', 'API_KEY', mockTx))?.value,
+        'plain-secret'
+      );
+      assert.strictEqual(
+        (await repo.findMetadataByResourceAndName('res-1', 'API_KEY'))?.name,
+        'API_KEY'
+      );
+      assert.strictEqual(
+        (await repo.findMetadataByResourceAndName('res-1', 'API_KEY', mockTx))?.name,
+        'API_KEY'
+      );
+      assert.strictEqual(prismaCalls, 2);
+      assert.strictEqual(txCalls, 2);
     });
   });
 });

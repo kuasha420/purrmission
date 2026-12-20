@@ -279,15 +279,28 @@ export async function handleResourceAutocomplete(
       return;
     }
 
-    // Autocomplete field names for the given resource
+    // Autocomplete field names for the given resource (authorized metadata-only; zero decryption)
     const resourceId = interaction.options.getString('resource-id');
     if (!resourceId) {
       await interaction.respond([]);
       return;
     }
 
+    const canReadMetadata = await hasResourceCapability(
+      context,
+      resourceId,
+      interaction.user.id,
+      'secret.metadata.read',
+      undefined,
+      interaction.id
+    );
+    if (!canReadMetadata) {
+      await interaction.respond([]);
+      return;
+    }
+
     const { resourceFields } = context.repositories;
-    const fields = await resourceFields.findByResourceId(resourceId);
+    const fields = await resourceFields.findMetadataByResourceId(resourceId);
 
     const query = focusedOption.value.toLowerCase();
     const filtered = fields.filter((f) => f.name.toLowerCase().includes(query));
@@ -443,8 +456,8 @@ async function handleFieldsAdd(
 
   const { resources, resourceFields } = context.repositories;
 
-  // Check resource exists
-  const resource = await resources.findById(resourceId);
+  // Check resource exists via metadata projection
+  const resource = await resources.findMetadataById(resourceId);
   if (!resource) {
     await interaction.reply({
       content: '❌ Resource not found.',
@@ -453,7 +466,16 @@ async function handleFieldsAdd(
     return;
   }
 
-  if (!(await hasResourceCapability(context, resourceId, userId, 'secret.write', name))) {
+  if (
+    !(await hasResourceCapability(
+      context,
+      resourceId,
+      userId,
+      'secret.write',
+      name,
+      interaction.id
+    ))
+  ) {
     await interaction.reply({
       content: '❌ You do not have permission to add fields to this resource.',
       ephemeral: true,
@@ -461,8 +483,8 @@ async function handleFieldsAdd(
     return;
   }
 
-  // Check if field already exists
-  const existing = await resourceFields.findByResourceAndName(resourceId, name);
+  // Check if field already exists without decrypting secret values
+  const existing = await resourceFields.findMetadataByResourceAndName(resourceId, name);
   if (existing) {
     await interaction.reply({
       content: `❌ A field named \`${name}\` already exists on this resource.`,
@@ -476,7 +498,7 @@ async function handleFieldsAdd(
       resourceId,
       name,
       value,
-      createDiscordPrincipal(userId)
+      createDiscordPrincipal(userId, interaction.id)
     );
 
     logger.info('Resource field created', {
@@ -516,8 +538,25 @@ async function handleResourceList(
   const userId = interaction.user.id;
 
   const guardianAssignments = await context.repositories.guardians.findByUserId(userId);
+  const validAssignments = (
+    await Promise.all(
+      guardianAssignments.map(async (assignment) => {
+        if (assignment.role !== 'OWNER' || !context.repositories.projects) {
+          return assignment;
+        }
+        const linkedEnv = await context.repositories.projects.findEnvironmentByResourceId(
+          assignment.resourceId
+        );
+        if (!linkedEnv) {
+          return assignment;
+        }
+        const project = await context.repositories.projects.findById(linkedEnv.projectId);
+        return project?.ownerId === userId ? assignment : null;
+      })
+    )
+  ).filter((g): g is NonNullable<typeof g> => g !== null);
 
-  if (guardianAssignments.length === 0) {
+  if (validAssignments.length === 0) {
     await interaction.reply({
       content: 'You do not own or guard any resources yet.',
       ephemeral: true,
@@ -525,7 +564,7 @@ async function handleResourceList(
     return;
   }
 
-  const resourceIds = [...new Set(guardianAssignments.map((g) => g.resourceId))];
+  const resourceIds = [...new Set(validAssignments.map((g) => g.resourceId))];
   const resources = await context.repositories.resources.findMetadataManyByIds(resourceIds);
 
   if (resources.length === 0) {
@@ -536,7 +575,7 @@ async function handleResourceList(
     return;
   }
 
-  const guardianByResourceId = new Map(guardianAssignments.map((g) => [g.resourceId, g]));
+  const guardianByResourceId = new Map(validAssignments.map((g) => [g.resourceId, g]));
   const lines = ['**📋 Your Resources:**', ''];
   for (const r of resources) {
     const userGuardian = guardianByResourceId.get(r.id);
@@ -563,8 +602,8 @@ async function handleFieldsList(
 
   const { resources, resourceFields } = context.repositories;
 
-  // Check resource exists
-  const resource = await resources.findById(resourceId);
+  // Check resource exists via metadata projection
+  const resource = await resources.findMetadataById(resourceId);
   if (!resource) {
     await interaction.reply({
       content: '❌ Resource not found.',
@@ -573,7 +612,16 @@ async function handleFieldsList(
     return;
   }
 
-  if (!(await hasResourceCapability(context, resourceId, userId, 'secret.metadata.read'))) {
+  if (
+    !(await hasResourceCapability(
+      context,
+      resourceId,
+      userId,
+      'secret.metadata.read',
+      undefined,
+      interaction.id
+    ))
+  ) {
     await interaction.reply({
       content: '❌ You do not have permission to list fields on this resource.',
       ephemeral: true,
@@ -581,7 +629,7 @@ async function handleFieldsList(
     return;
   }
 
-  const fields = await resourceFields.findByResourceId(resourceId);
+  const fields = await resourceFields.findMetadataByResourceId(resourceId);
 
   if (fields.length === 0) {
     await interaction.reply({
@@ -620,8 +668,8 @@ async function handleFieldsGet(
 
   const { resources, resourceFields } = context.repositories;
 
-  // Check resource exists
-  const resource = await resources.findById(resourceId);
+  // Check resource exists via metadata projection
+  const resource = await resources.findMetadataById(resourceId);
   if (!resource) {
     await interaction.reply({
       content: '❌ Resource not found.',
@@ -635,7 +683,8 @@ async function handleFieldsGet(
     resourceId,
     userId,
     'secret.value.read',
-    name
+    name,
+    interaction.id
   );
   if (!canReveal) {
     // Create approval request for field access
@@ -643,8 +692,19 @@ async function handleFieldsGet(
     return;
   }
 
-  // Direct access allowed
-  const field = await resourceFields.findByResourceAndName(resourceId, name);
+  // Check existence without decryption before running audited reveal
+  const fieldMeta = await resourceFields.findMetadataByResourceAndName(resourceId, name);
+  if (!fieldMeta) {
+    await interaction.reply({
+      content: `❌ Field \`${name}\` not found on this resource.`,
+      ephemeral: true,
+    });
+    return;
+  }
+
+  // Direct access allowed — execute policy-aware audited reveal before materializing plaintext
+  const principal = createDiscordPrincipal(userId, interaction.id);
+  const field = await context.services.resource.revealField(resourceId, name, principal);
 
   if (!field) {
     await interaction.reply({
@@ -666,27 +726,6 @@ async function handleFieldsGet(
         '_Keep this value secure._',
       ].join('\n')
     );
-
-    await context.services.audit.log({
-      eventFamily: 'SECRET_LIFECYCLE',
-      eventType: 'SECRET_REVEAL',
-      surface: 'DISCORD',
-      operation: 'resource.field.get',
-      outcomeCode: 'SUCCESS',
-      capability: 'secret.value.read',
-      decisionCode: 'ALLOW',
-      reasonCode: 'OWNER',
-      authoritySources: ['RESOURCE_OWNER'],
-      targetType: 'SECRET',
-      targetId: `${resourceId}:${name}`,
-      actorType: 'DISCORD_USER',
-      principalId: `discord-interaction:${interaction.id}`,
-      resourceId,
-      actorId: userId,
-      authKind: 'DISCORD',
-      correlationId: interaction.id,
-      payload: { fieldName: name },
-    });
 
     logger.info('Field value sent via DM', {
       resourceId,
@@ -720,8 +759,8 @@ async function handleFieldsRemove(
 
   const { resources, resourceFields } = context.repositories;
 
-  // Check resource exists
-  const resource = await resources.findById(resourceId);
+  // Check resource exists via metadata projection
+  const resource = await resources.findMetadataById(resourceId);
   if (!resource) {
     await interaction.reply({
       content: '❌ Resource not found.',
@@ -730,7 +769,16 @@ async function handleFieldsRemove(
     return;
   }
 
-  if (!(await hasResourceCapability(context, resourceId, userId, 'secret.delete', name))) {
+  if (
+    !(await hasResourceCapability(
+      context,
+      resourceId,
+      userId,
+      'secret.delete',
+      name,
+      interaction.id
+    ))
+  ) {
     await interaction.reply({
       content: '❌ You do not have permission to remove fields from this resource.',
       ephemeral: true,
@@ -738,7 +786,7 @@ async function handleFieldsRemove(
     return;
   }
 
-  const field = await resourceFields.findByResourceAndName(resourceId, name);
+  const field = await resourceFields.findMetadataByResourceAndName(resourceId, name);
   if (!field) {
     await interaction.reply({
       content: `❌ Field \`${name}\` not found on this resource.`,
@@ -748,7 +796,11 @@ async function handleFieldsRemove(
   }
 
   try {
-    await context.services.resource.deleteField(resourceId, name, createDiscordPrincipal(userId));
+    await context.services.resource.deleteField(
+      resourceId,
+      name,
+      createDiscordPrincipal(userId, interaction.id)
+    );
 
     logger.info('Resource field deleted', {
       fieldId: field.id,
@@ -789,8 +841,8 @@ async function handleLink2FA(
 
   const { resources } = context.repositories;
 
-  // Check resource exists
-  const resource = await resources.findById(resourceId);
+  // Check resource exists via metadata projection
+  const resource = await resources.findMetadataById(resourceId);
   if (!resource) {
     await interaction.reply({
       content: '❌ Resource not found.',
@@ -803,7 +855,7 @@ async function handleLink2FA(
     await context.services.resource.linkTOTPAccount(
       resourceId,
       accountId,
-      createDiscordPrincipal(userId),
+      createDiscordPrincipal(userId, interaction.id),
       consentId
     );
 
@@ -845,8 +897,8 @@ async function handleUnlink2FA(
 
   const { resources } = context.repositories;
 
-  // Check resource exists
-  const resource = await resources.findById(resourceId);
+  // Check resource exists via metadata projection
+  const resource = await resources.findMetadataById(resourceId);
   if (!resource) {
     await interaction.reply({
       content: '❌ Resource not found.',
@@ -856,7 +908,10 @@ async function handleUnlink2FA(
   }
 
   try {
-    await context.services.resource.unlinkTOTPAccount(resourceId, createDiscordPrincipal(userId));
+    await context.services.resource.unlinkTOTPAccount(
+      resourceId,
+      createDiscordPrincipal(userId, interaction.id)
+    );
 
     logger.info('Unlinked 2FA account from resource', {
       resourceId,
@@ -894,8 +949,8 @@ async function handleGet2FA(
 
   const { resources } = context.repositories;
 
-  // Check resource exists
-  const resource = await resources.findById(resourceId);
+  // Check resource exists via metadata projection
+  const resource = await resources.findMetadataById(resourceId);
   if (!resource) {
     await interaction.reply({
       content: '❌ Resource not found.',
@@ -904,7 +959,14 @@ async function handleGet2FA(
     return;
   }
 
-  const canReveal = await hasResourceCapability(context, resourceId, userId, 'totp.code.read');
+  const canReveal = await hasResourceCapability(
+    context,
+    resourceId,
+    userId,
+    'totp.code.read',
+    undefined,
+    interaction.id
+  );
   if (!canReveal) {
     // Create approval request for 2FA access
     await create2FAAccessRequest(interaction, context, resource.name, resourceId, userId);
@@ -922,7 +984,7 @@ async function handleGet2FA(
 
   const code = await context.services.resource.revealTOTPCode(
     resourceId,
-    createDiscordPrincipal(userId)
+    createDiscordPrincipal(userId, interaction.id)
   );
 
   // Send via DM
@@ -970,8 +1032,8 @@ async function createFieldAccessRequest(
   const { resourceFields } = context.repositories;
   const principal = createDiscordPrincipal(requesterId, interaction.id);
 
-  // Validate field still exists before creating approval request (prevent race condition)
-  const existingField = await resourceFields.findByResourceAndName(resourceId, fieldName);
+  // Validate field still exists without decrypting before creating approval request
+  const existingField = await resourceFields.findMetadataByResourceAndName(resourceId, fieldName);
   if (!existingField) {
     await interaction.reply({
       content: `❌ Field \`${fieldName}\` no longer exists on this resource.`,

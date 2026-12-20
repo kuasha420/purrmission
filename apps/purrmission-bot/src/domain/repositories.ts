@@ -319,7 +319,10 @@ export interface TOTPRepository {
     input: Omit<TOTPDelegationConsent, 'id' | 'createdAt' | 'usedAt'>,
     tx?: Prisma.TransactionClient
   ): Promise<TOTPDelegationConsent>;
-  findDelegationConsentById(id: string): Promise<TOTPDelegationConsent | null>;
+  findDelegationConsentById(
+    id: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<TOTPDelegationConsent | null>;
   consumeDelegationConsent(
     expected: Pick<
       TOTPDelegationConsent,
@@ -362,7 +365,11 @@ export interface ResourceFieldRepository {
   /**
    * Find a field by resource ID and name.
    */
-  findByResourceAndName(resourceId: string, name: string): Promise<ResourceField | null>;
+  findByResourceAndName(
+    resourceId: string,
+    name: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<ResourceField | null>;
 
   /**
    * Update a field's value.
@@ -378,7 +385,8 @@ export interface ResourceFieldRepository {
   findMetadataByResourceId(resourceId: string): Promise<ResourceFieldMetadata[]>;
   findMetadataByResourceAndName(
     resourceId: string,
-    name: string
+    name: string,
+    tx?: Prisma.TransactionClient
   ): Promise<ResourceFieldMetadata | null>;
 }
 
@@ -849,8 +857,12 @@ export class PrismaTOTPRepository implements TOTPRepository {
     };
   }
 
-  async findDelegationConsentById(id: string): Promise<TOTPDelegationConsent | null> {
-    const found = await this.prisma.tOTPDelegationConsent.findUnique({
+  async findDelegationConsentById(
+    id: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<TOTPDelegationConsent | null> {
+    const client = tx || this.prisma;
+    const found = await client.tOTPDelegationConsent.findUnique({
       where: { id },
     });
     if (!found) return null;
@@ -995,8 +1007,13 @@ export class PrismaResourceFieldRepository implements ResourceFieldRepository {
     return rows.map((row) => this.mapPrismaToDomain(row));
   }
 
-  async findByResourceAndName(resourceId: string, name: string): Promise<ResourceField | null> {
-    const row = await this.prisma.resourceField.findUnique({
+  async findByResourceAndName(
+    resourceId: string,
+    name: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<ResourceField | null> {
+    const client = tx || this.prisma;
+    const row = await client.resourceField.findUnique({
       where: {
         resourceId_name: {
           resourceId,
@@ -1066,9 +1083,11 @@ export class PrismaResourceFieldRepository implements ResourceFieldRepository {
 
   async findMetadataByResourceAndName(
     resourceId: string,
-    name: string
+    name: string,
+    tx?: Prisma.TransactionClient
   ): Promise<ResourceFieldMetadata | null> {
-    const row = await this.prisma.resourceField.findUnique({
+    const client = tx || this.prisma;
+    const row = await client.resourceField.findUnique({
       where: {
         resourceId_name: {
           resourceId,

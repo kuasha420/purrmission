@@ -42,12 +42,7 @@ import {
   NotFoundError,
   DomainAuthorizationError,
 } from './errors.js';
-import {
-  getEffectiveGuardians,
-  isEffectiveGuardian,
-  isEffectiveOwner,
-  hasCapability,
-} from './policy.js';
+import { getEffectiveGuardians, hasCapability } from './policy.js';
 import { createDiscordPrincipal, validatePrincipal } from './principal.js';
 import { generateTOTPCode } from './totp.js';
 import { encryptValue } from '../infra/crypto.js';
@@ -704,13 +699,14 @@ export class ApprovalService {
             const resource = await repositories.resources.findById(request.resourceId, tx);
             if (resource && resource.totpAccountId) {
               const accountMetadata = await repositories.totp.findMetadataById(
-                resource.totpAccountId
+                resource.totpAccountId,
+                tx
               );
               if (accountMetadata && accountMetadata.ownerDiscordUserId !== request.requesterId) {
                 // Delegated TOTP access: consent consumption is MANDATORY
                 let consent: TOTPDelegationConsent | null = null;
                 if (consentId) {
-                  consent = await repositories.totp.findDelegationConsentById(consentId);
+                  consent = await repositories.totp.findDelegationConsentById(consentId, tx);
                 }
                 if (!consent) {
                   throw new AccessDeniedError(
@@ -1064,6 +1060,26 @@ export class ApprovalService {
       resourceId: request.resourceId,
     });
     if (!authorization.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'request.cancel-own',
+        outcomeCode: 'DENIED',
+        capability: 'request.cancel-own',
+        decisionCode: authorization.decisionCode,
+        reasonCode: authorization.reasonCode,
+        authoritySources: authorization.authoritySources,
+        targetType: 'APPROVAL_REQUEST',
+        targetId: request.id,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        resourceId: request.resourceId,
+        requestId: request.id,
+        payload: {},
+      });
       return { success: false, error: 'Only the requester may cancel their own approval request.' };
     }
 
@@ -1345,10 +1361,16 @@ export class ResourceService {
   }
 
   /**
-   * Check if a user is a guardian (or owner) of a resource.
+   * Check if a user has Guardian or Owner context on a resource via canonical capability evaluation.
    */
   async isGuardian(resourceId: string, userId: string): Promise<boolean> {
-    return isEffectiveGuardian(this.deps.repositories, resourceId, userId);
+    const decision = await hasCapability(
+      this.deps.repositories,
+      createDiscordPrincipal(userId),
+      'guardian.context.read',
+      { resourceId }
+    );
+    return decision.allowed;
   }
 
   /**
@@ -1489,9 +1511,12 @@ export class ResourceService {
       };
     }
 
-    // Verify Actor is Owner
-    const hasOwnerAccess = await isEffectiveOwner(repositories, resourceId, actorId);
-    if (!hasOwnerAccess) {
+    // Verify Actor has guardian.manage capability
+    const actorPrincipal = createDiscordPrincipal(actorId);
+    const decision = await hasCapability(repositories, actorPrincipal, 'guardian.manage', {
+      resourceId,
+    });
+    if (!decision.allowed) {
       return { success: false, error: 'Only the resource owner can add guardians.' };
     }
 
@@ -1518,19 +1543,19 @@ export class ResourceService {
         {
           eventFamily: 'RESOURCE_CONFIGURATION',
           eventType: 'RESOURCE_UPDATE',
-          surface: 'DOMAIN',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
           operation: 'resource.guardian.add',
           outcomeCode: 'SUCCESS',
           capability: 'guardian.manage',
-          decisionCode: 'ALLOW',
-          reasonCode: 'OWNER',
-          authoritySources: ['RESOURCE_OWNER'],
+          decisionCode: decision.decisionCode,
+          reasonCode: decision.reasonCode,
+          authoritySources: decision.authoritySources,
           targetType: 'RESOURCE',
           targetId: resourceId,
-          actorType: 'DISCORD_USER',
-          principalId: `discord:${actorId}`,
+          actorType: actorPrincipal.type,
+          principalId: actorPrincipal.id,
           actorId,
-          authKind: 'DISCORD',
+          authKind: actorPrincipal.authKind,
           resourceId,
           payload: { guardianId: created.id, memberUserId: discordUserId },
         },
@@ -1558,9 +1583,12 @@ export class ResourceService {
   ): Promise<{ success: boolean; error?: string }> {
     const { repositories } = this.deps;
 
-    // Verify Actor is Owner
-    const hasOwnerAccess = await isEffectiveOwner(repositories, resourceId, actorId);
-    if (!hasOwnerAccess) {
+    // Verify Actor has guardian.manage capability
+    const actorPrincipal = createDiscordPrincipal(actorId);
+    const decision = await hasCapability(repositories, actorPrincipal, 'guardian.manage', {
+      resourceId,
+    });
+    if (!decision.allowed) {
       return { success: false, error: 'Only the resource owner can remove guardians.' };
     }
 
@@ -1582,19 +1610,19 @@ export class ResourceService {
         {
           eventFamily: 'RESOURCE_CONFIGURATION',
           eventType: 'RESOURCE_UPDATE',
-          surface: 'DOMAIN',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
           operation: 'resource.guardian.remove',
           outcomeCode: 'SUCCESS',
           capability: 'guardian.manage',
-          decisionCode: 'ALLOW',
-          reasonCode: 'OWNER',
-          authoritySources: ['RESOURCE_OWNER'],
+          decisionCode: decision.decisionCode,
+          reasonCode: decision.reasonCode,
+          authoritySources: decision.authoritySources,
           targetType: 'RESOURCE',
           targetId: resourceId,
-          actorType: 'DISCORD_USER',
-          principalId: `discord:${actorId}`,
+          actorType: actorPrincipal.type,
+          principalId: actorPrincipal.id,
           actorId,
-          authKind: 'DISCORD',
+          authKind: actorPrincipal.authKind,
           resourceId,
           payload: { memberUserId: targetUserId },
         },
@@ -2502,6 +2530,19 @@ export class ResourceService {
     },
     principal: Principal
   ): Promise<TOTPDelegationConsent> {
+    // Evaluate capability outside the interactive SQLite transaction to avoid single-connection deadlock
+    const resourceMeta = await this.deps.repositories.resources.findMetadataById(input.resourceId);
+    if (!resourceMeta?.totpAccountId) throw new AccessDeniedError('No linked TOTP account.');
+    const authority = await hasCapability(
+      this.deps.repositories,
+      principal,
+      'totp.account.manage',
+      { totpAccountId: resourceMeta.totpAccountId }
+    );
+    if (!authority.allowed || authority.decisionCode !== 'ALLOW') {
+      throw new AccessDeniedError(authority.safeExplanation);
+    }
+
     return this.runTransaction(async (tx) => {
       const resource = await this.deps.repositories.resources.findById(input.resourceId, tx);
       if (!resource?.totpAccountId) throw new AccessDeniedError('No linked TOTP account.');
@@ -2509,17 +2550,6 @@ export class ResourceService {
         resource.totpAccountId,
         tx
       );
-      if (account) {
-        const authority = await hasCapability(
-          this.deps.repositories,
-          principal,
-          'totp.account.manage',
-          { totpAccountId: account.id }
-        );
-        if (!authority.allowed || authority.decisionCode !== 'ALLOW') {
-          throw new AccessDeniedError(authority.safeExplanation);
-        }
-      }
       const envelope = validateTOTPLinkEnvelope(resource.totpDelegationEnvelope);
       if (
         !account ||
@@ -2875,14 +2905,44 @@ export class ResourceService {
   ): Promise<ResourceField> {
     const { repositories } = this.deps;
 
-    // Verify resource exists
-    const resource = await repositories.resources.findById(resourceId);
+    // Verify resource exists via metadata projection (no secret decryption)
+    const resource = await repositories.resources.findMetadataById(resourceId);
     if (!resource) {
       throw new ResourceNotFoundError(`Resource not found: ${resourceId}`);
     }
 
-    // Check if field already exists
-    const existing = await repositories.resourceFields.findByResourceAndName(resourceId, name);
+    const decision = await hasCapability(repositories, principal, 'secret.write', {
+      resourceId,
+      fieldName: name,
+    });
+    if (!decision.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'secret.create',
+        outcomeCode: 'DENIED',
+        capability: 'secret.write',
+        decisionCode: decision.decisionCode,
+        reasonCode: decision.reasonCode,
+        authoritySources: decision.authoritySources,
+        targetType: 'SECRET',
+        targetId: `${resourceId}:${name}`,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        resourceId,
+        payload: { fieldName: name },
+      });
+      throw new ForbiddenError(decision.safeExplanation);
+    }
+
+    // Check if field already exists without decrypting secret values
+    const existing = await repositories.resourceFields.findMetadataByResourceAndName(
+      resourceId,
+      name
+    );
     if (existing) {
       throw new DuplicateError(`Field '${name}' already exists for this resource`);
     }
@@ -2902,13 +2962,13 @@ export class ResourceService {
           {
             eventFamily: 'SECRET_LIFECYCLE',
             eventType: 'SECRET_CREATE',
-            surface: 'DOMAIN',
+            surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
             operation: 'secret.create',
             outcomeCode: 'SUCCESS',
             capability: 'secret.write',
-            decisionCode: 'ALLOW',
-            reasonCode: 'OWNER',
-            authoritySources: ['RESOURCE_OWNER'],
+            decisionCode: decision.decisionCode,
+            reasonCode: decision.reasonCode,
+            authoritySources: decision.authoritySources,
             targetType: 'SECRET',
             targetId: `${resourceId}:${name}`,
             actorType: principal.type,
@@ -2980,7 +3040,7 @@ export class ResourceService {
       await this.audit.log({
         eventFamily: 'AUTHORIZATION',
         eventType: 'AUTHORIZATION_DECISION',
-        surface: 'HTTP',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
         operation: 'secret.value.read.authorize',
         outcomeCode: 'SUCCESS',
         capability: 'secret.value.read',
@@ -3049,7 +3109,7 @@ export class ResourceService {
       await this.audit.log({
         eventFamily: 'AUTHORIZATION',
         eventType: 'AUTHORIZATION_DECISION',
-        surface: 'HTTP',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
         operation: 'secret.value.read.authorize',
         outcomeCode: 'DENIED',
         capability: 'secret.value.read',
@@ -3071,7 +3131,7 @@ export class ResourceService {
     await this.audit.log({
       eventFamily: 'SECRET_LIFECYCLE',
       eventType: 'SECRET_REVEAL',
-      surface: 'HTTP',
+      surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
       operation: 'secret.value.reveal',
       outcomeCode: 'SUCCESS',
       capability: 'secret.value.read',
@@ -3102,10 +3162,36 @@ export class ResourceService {
   async deleteField(resourceId: string, name: string, principal: Principal): Promise<void> {
     const { repositories } = this.deps;
 
-    const field = await repositories.resourceFields.findByResourceAndName(resourceId, name);
+    const decision = await hasCapability(repositories, principal, 'secret.delete', {
+      resourceId,
+      fieldName: name,
+    });
+    if (!decision.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'secret.delete',
+        outcomeCode: 'DENIED',
+        capability: 'secret.delete',
+        decisionCode: decision.decisionCode,
+        reasonCode: decision.reasonCode,
+        authoritySources: decision.authoritySources,
+        targetType: 'SECRET',
+        targetId: `${resourceId}:${name}`,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        resourceId,
+        payload: { fieldName: name },
+      });
+      throw new ForbiddenError(decision.safeExplanation);
+    }
+
+    const field = await repositories.resourceFields.findMetadataByResourceAndName(resourceId, name);
     if (!field) {
-      // Idempotent success or throw? Let's verify standard behavior.
-      // Usually idempotent is safer for APIs.
+      // Idempotent success
       return;
     }
 
@@ -3117,13 +3203,13 @@ export class ResourceService {
           {
             eventFamily: 'SECRET_LIFECYCLE',
             eventType: 'SECRET_DELETE',
-            surface: 'DOMAIN',
+            surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
             operation: 'secret.delete',
             outcomeCode: 'SUCCESS',
             capability: 'secret.delete',
-            decisionCode: 'ALLOW',
-            reasonCode: 'OWNER',
-            authoritySources: ['RESOURCE_OWNER'],
+            decisionCode: decision.decisionCode,
+            reasonCode: decision.reasonCode,
+            authoritySources: decision.authoritySources,
             targetType: 'SECRET',
             targetId: `${resourceId}:${name}`,
             actorType: principal.type,
@@ -3210,7 +3296,11 @@ export class ResourceService {
     // 3. Perform batch mutation inside a single database transaction
     await this.runTransaction(async (tx) => {
       for (const [key, value] of entries) {
-        const existing = await repositories.resourceFields.findByResourceAndName(resourceId, key);
+        const existing = await repositories.resourceFields.findMetadataByResourceAndName(
+          resourceId,
+          key,
+          tx
+        );
         let eventType: 'SECRET_CREATE' | 'SECRET_UPDATE' = 'SECRET_CREATE';
 
         if (existing) {
@@ -3265,7 +3355,11 @@ export class ResourceService {
 
     try {
       const field = await this.runTransaction(async (tx) => {
-        const existing = await repositories.resourceFields.findByResourceAndName(resourceId, name);
+        const existing = await repositories.resourceFields.findMetadataByResourceAndName(
+          resourceId,
+          name,
+          tx
+        );
         let resultField;
         let eventType: 'SECRET_CREATE' | 'SECRET_UPDATE' = 'SECRET_CREATE';
 

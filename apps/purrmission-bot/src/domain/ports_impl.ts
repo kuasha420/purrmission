@@ -26,6 +26,7 @@ import { AuditService, sanitizeUrlForAudit } from './audit.js';
 import { AccessDeniedError } from './auth.js';
 import { resolveTargetVersions } from './target_versions.js';
 import { encryptValue } from '../infra/crypto.js';
+import { correlationStorage } from '../logging/correlationContext.js';
 
 export class DomainPortsImpl implements DomainPorts {
   constructor(
@@ -473,6 +474,32 @@ export class DomainPortsImpl implements DomainPorts {
       }
     }
 
+    // Persist durable reveal audit before decrypting any secret values (fail-closed)
+    await this.audit.log({
+      eventFamily: 'SECRET_LIFECYCLE',
+      eventType: 'SECRET_REVEAL',
+      surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+      operation: 'secret.value.read',
+      outcomeCode: 'SUCCESS',
+      capability: 'secret.value.read',
+      decisionCode: 'ALLOW',
+      reasonCode: options?.grantId ? 'GRANT' : 'AUTHENTICATED_SUBJECT',
+      authoritySources: options?.grantId ? ['APPROVAL_GRANT'] : ['AUTHENTICATED_SUBJECT'],
+      targetType: 'RESOURCE',
+      targetId: resourceId,
+      actorType: principal.type,
+      principalId: principal.id,
+      actorId: principal.subjectId,
+      authKind: principal.authKind,
+      projectId,
+      resourceId,
+      grantId: options?.grantId ?? null,
+      correlationId,
+      payload: {
+        projection: options?.keys && options.keys.length > 0 ? 'SELECTED_KEYS' : 'FULL_BUNDLE',
+      },
+    });
+
     // Exact key selection before decryption
     const result: Record<string, string> = {};
     if (options?.keys && options.keys.length > 0) {
@@ -495,27 +522,6 @@ export class DomainPortsImpl implements DomainPorts {
         }
       }
     }
-
-    await this.audit.log({
-      eventFamily: 'AUTHORIZATION',
-      eventType: 'AUTHORIZATION_DECISION',
-      surface: 'DOMAIN',
-      operation: 'secret.value.read',
-      outcomeCode: 'SUCCESS',
-      capability: 'secret.value.read',
-      decisionCode: 'ALLOW',
-      reasonCode: options?.grantId ? 'GRANT' : 'AUTHENTICATED_SUBJECT',
-      authoritySources: options?.grantId ? ['APPROVAL_GRANT'] : ['AUTHENTICATED_SUBJECT'],
-      targetType: 'RESOURCE',
-      targetId: resourceId,
-      actorType: principal.type,
-      principalId: principal.id,
-      actorId: principal.subjectId,
-      authKind: principal.authKind,
-      projectId,
-      resourceId,
-      correlationId,
-    });
 
     return result;
   }
@@ -872,7 +878,11 @@ export class DomainPortsImpl implements DomainPorts {
     const request = await this.approvalService.getApprovalRequest(requestId);
     if (!request) return null;
 
-    if (request.requesterId === principal.subjectId) {
+    const ownAuth = await hasCapability(this.repositories, principal, 'request.view-own', {
+      requestId,
+      resourceId: request.resourceId,
+    });
+    if (ownAuth.allowed) {
       return request;
     }
 
@@ -884,21 +894,11 @@ export class DomainPortsImpl implements DomainPorts {
       return request;
     }
 
-    const env = await this.repositories.projects.findEnvironmentByResourceId(request.resourceId);
-    if (env) {
-      const projectAuth = await hasCapability(this.repositories, principal, 'project.view', {
-        projectId: env.projectId,
-      });
-      if (projectAuth.allowed) {
-        return request;
-      }
-    }
-
     const explanation = queueAuth.safeExplanation ?? 'Permission denied';
     await this.audit.log({
       eventFamily: 'AUTHORIZATION',
       eventType: 'AUTHORIZATION_DECISION',
-      surface: 'DOMAIN',
+      surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
       operation: 'request.view',
       outcomeCode: 'DENIED',
       decisionCode: queueAuth.decisionCode,

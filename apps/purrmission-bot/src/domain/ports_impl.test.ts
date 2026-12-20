@@ -355,6 +355,39 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
         (err) => err instanceof ForbiddenError
       );
     });
+
+    it('records SELECTED_KEYS vs FULL_BUNDLE projection in SECRET_REVEAL audit on revealSecrets', async () => {
+      const project = await services.ports.createProject(ownerPrincipal, { name: 'Reveal App' });
+      const env = await services.ports.createEnvironment(ownerPrincipal, {
+        projectId: project.id,
+        name: 'Prod',
+        slug: 'prod',
+      });
+      assert.ok(env.resourceId);
+      await services.ports.setSecrets(ownerPrincipal, {
+        projectId: project.id,
+        envId: env.id,
+        secrets: { KEY_ONE: 'v1', KEY_TWO: 'v2' },
+      });
+
+      const selected = await services.ports.revealSecrets(ownerPrincipal, project.id, env.id, {
+        keys: ['KEY_ONE'],
+      });
+      assert.deepEqual(selected, { KEY_ONE: 'v1' });
+
+      const full = await services.ports.revealSecrets(ownerPrincipal, project.id, env.id, {
+        keys: [],
+      });
+      assert.deepEqual(full, { KEY_ONE: 'v1', KEY_TWO: 'v2' });
+
+      const events = (
+        await repos.audit.findByScope({ type: 'RESOURCE', id: env.resourceId })
+      ).filter((e) => e.eventType === 'SECRET_REVEAL');
+      assert.equal(events.length, 2);
+      const projections = events.map((e) => (e.payload as { projection?: string })?.projection);
+      assert.ok(projections.includes('SELECTED_KEYS'));
+      assert.ok(projections.includes('FULL_BUNDLE'));
+    });
   });
 
   describe('Callback Destination Lifecycle', () => {
