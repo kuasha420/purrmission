@@ -11,7 +11,7 @@ import { restoreLegacyAuditLogs, stageLegacyAuditLogs } from './legacy-audit-upg
 
 const RECONCILIATION_TABLES = ['Environment', 'Guardian', 'Project', 'Resource'] as const;
 const HARDENING_MIGRATION = '20260724110200_rbac_dashboard_hardening_remediations';
-const LEGACY_STAGE_TABLES = ['Project', 'Resource', 'TOTPAccount'] as const;
+const LEGACY_STAGE_TABLES = ['Project', 'Resource', 'TOTPAccount', 'ApprovalRequest'] as const;
 const LEGACY_STAGE_TABLE_NAMES = LEGACY_STAGE_TABLES.map((table) => `_purrmission_stage_${table}`);
 
 export type MigrationDatabaseState = 'FRESH' | 'INITIALIZED';
@@ -188,6 +188,47 @@ export async function restoreLegacyHardeningRows(prisma: PrismaClient): Promise<
        SELECT "id", "name", "description", "ownerId", 'legacy-policy-' || "id",
               "createdAt", "updatedAt"
        FROM "_purrmission_stage_Project"`
+    );
+    await tx.$executeRawUnsafe(
+      `INSERT INTO "ApprovalRequest"
+         ("id", "resourceId", "status", "context", "requesterId", "requesterType",
+          "authKind", "authFamily", "audience", "action", "targetType",
+          "targetVersion", "policyVersion", "callbackUrl", "deliveryState",
+          "createdAt", "expiresAt", "resolvedBy", "resolvedAt",
+          "discordMessageId", "discordChannelId")
+       SELECT
+         ar."id",
+         ar."resourceId",
+         ar."status",
+         ar."context",
+         'legacy',
+         'DISCORD_USER',
+         'DISCORD',
+         'DISCORD',
+         'purrmission-bot',
+         'resource.view',
+         'RESOURCE',
+         (SELECT r."version" FROM "Resource" r WHERE r."id" = ar."resourceId"),
+         COALESCE((
+           SELECT '29:purrmission.target-version.v1|23:project-resource-policy|' ||
+                  length(CAST(p."policyVersion" AS BLOB)) || ':' || p."policyVersion" || '|' ||
+                  length(CAST(r."version" AS BLOB)) || ':' || r."version"
+           FROM "Environment" e
+           JOIN "Project" p ON p."id" = e."projectId"
+           JOIN "Resource" r ON r."id" = e."resourceId"
+           WHERE e."resourceId" = ar."resourceId"
+           ORDER BY e."id"
+           LIMIT 1
+         ), (SELECT r."version" FROM "Resource" r WHERE r."id" = ar."resourceId")),
+         ar."callbackUrl",
+         'PENDING',
+         ar."createdAt",
+         COALESCE(ar."expiresAt", CURRENT_TIMESTAMP),
+         ar."resolvedBy",
+         ar."resolvedAt",
+         ar."discordMessageId",
+         ar."discordChannelId"
+       FROM "_purrmission_stage_ApprovalRequest" ar`
     );
     for (const table of LEGACY_STAGE_TABLES) {
       const actual = await rowCount(tx, table);

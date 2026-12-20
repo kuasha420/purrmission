@@ -426,11 +426,50 @@ describe('Operations Scripts', () => {
          INSERT INTO "Guardian" ("id", "resourceId", "discordUserId", "role", "createdAt")
            VALUES ('stale-owner', 'resource-1', 'writer-guardian', 'OWNER', '2026-07-01T00:00:00Z');
          INSERT INTO "Guardian" ("id", "resourceId", "discordUserId", "role", "createdAt")
-           VALUES ('explicit-guardian', 'resource-1', 'writer-guardian', 'GUARDIAN', '2026-07-02T00:00:00Z');`
+           VALUES ('explicit-guardian', 'resource-1', 'writer-guardian', 'GUARDIAN', '2026-07-02T00:00:00Z');
+         INSERT INTO "Resource" ("id", "name", "mode", "apiKey")
+           VALUES ('resource-standalone', 'Standalone', 'ONE_OF_N', 'key-standalone');
+         INSERT INTO "ResourceField" ("id", "resourceId", "name", "value", "createdAt", "updatedAt")
+           VALUES ('field-1', 'resource-1', 'SECRET_KEY', 'v1:encrypted-value',
+                   '2026-07-01T00:00:00Z', '2026-07-01T00:00:00Z');
+         INSERT INTO "ApprovalRequest" ("id", "resourceId", "status", "context", "expiresAt")
+           VALUES ('req-project', 'resource-1', 'APPROVED', '{"reason":"deploy"}', NULL);
+         INSERT INTO "ApprovalRequest" ("id", "resourceId", "status", "context", "expiresAt")
+           VALUES ('req-standalone', 'resource-standalone', 'EXPIRED', '{"reason":"check"}',
+                   '2026-07-05T00:00:00Z');`
       );
 
       const result = runSupportedDeploy(databasePath);
       assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+
+      const preservedRequests = execFileSync(
+        'sqlite3',
+        [
+          '-noheader',
+          databasePath,
+          `SELECT "id" || '|' || "status" || '|' || "targetVersion" || '|' ||
+                  CASE WHEN "policyVersion" LIKE '29:purrmission.target-version.v1|23:project-resource-policy|%' THEN 'project-policy' ELSE "policyVersion" END
+           FROM "ApprovalRequest" ORDER BY "id";`,
+        ],
+        { encoding: 'utf8' }
+      )
+        .trim()
+        .split('\n');
+      assert.deepEqual(preservedRequests, [
+        'req-project|APPROVED|legacy-resource-resource-1|project-policy',
+        'req-standalone|EXPIRED|legacy-resource-resource-standalone|legacy-resource-resource-standalone',
+      ]);
+      const preservedField = execFileSync(
+        'sqlite3',
+        [
+          '-noheader',
+          databasePath,
+          `SELECT "value" || '|' || CASE WHEN "version" LIKE 'field-%' THEN 'versioned' ELSE "version" END
+           FROM "ResourceField" WHERE "id" = 'field-1';`,
+        ],
+        { encoding: 'utf8' }
+      ).trim();
+      assert.equal(preservedField, 'v1:encrypted-value|versioned');
 
       const guardianRows = execFileSync(
         'sqlite3',
