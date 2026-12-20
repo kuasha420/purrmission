@@ -9,8 +9,8 @@ on:
       - 'apps/purrmission-bot/**'
       # Root configuration
       - 'package.json'
-      - 'yarn.lock'
-      - '.yarnrc.yml'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - 'turbo.json'
       # Node version
       - '.nvmrc'
