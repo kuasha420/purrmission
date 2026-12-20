@@ -151,8 +151,8 @@ incomplete at final reassessment, #126 must preserve an explicit production roll
 | #120    | Verified and closed via PR #150              | TOTP custody/consent contracts, migration, and adapter cutover complete                    |
 | #121    | Verified and closed via PR #151              | Credential lifecycle, cutover migration, adapter, and post-merge gates pass                |
 | #122    | Verified and closed via PR #153              | Approval Request V2 and grant issuance/consumption complete                                |
-| #123    | Verified and closed via PR #154              | Outbox delivery leases and registered webhook destinations complete                        |
-| #127    | Verified and closed via PR #155              | Shared DomainPorts boundary & transaction substrate complete                               |
+| #123    | Verified and closed via PR #155              | Outbox delivery leases and registered webhook destinations complete                        |
+| #127    | Verified and closed via PR #156              | Shared DomainPorts boundary & transaction substrate complete                               |
 | #128    | Verified and closed via PR #157              | Discord slash command layer cutover to DomainPorts complete                                |
 | #129    | Verified and closed via PR #158              | Fastify HTTP routes cut over to DomainPorts with typed principal & reveal semantics        |
 | #130    | Verified and closed via PR #159              | Pawthy CLI cutover to DomainPorts, POST reveal, bounded polling, token commands            |

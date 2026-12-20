@@ -7,7 +7,12 @@
  *
  * TODO: Replace in-memory implementations with Postgres/Prisma for production.
  */
-import { type PrismaClient, Prisma } from '@prisma/client';
+import {
+  type ApprovalGrant as PrismaApprovalGrant,
+  type ApprovalRequest as PrismaApprovalRequest,
+  type PrismaClient,
+  Prisma,
+} from '@prisma/client';
 import { randomUUID } from 'crypto';
 
 import { decryptValue, encryptValue } from '../infra/crypto.js';
@@ -53,6 +58,7 @@ import type {
   ResourceFieldMetadata,
   TOTPLinkConsent,
   TOTPDelegationConsent,
+  TOTPDelegationPolicy,
   TOTPLinkEnvelope,
   CallbackDestination,
   CreateCallbackDestinationInput,
@@ -425,7 +431,10 @@ export class PrismaResourceRepository implements ResourceRepository {
       where: { id },
       data: {
         totpAccountId: data.totpAccountId,
-        totpDelegationEnvelope: data.totpDelegationEnvelope as any,
+        totpDelegationEnvelope:
+          data.totpDelegationEnvelope === null
+            ? Prisma.DbNull
+            : (data.totpDelegationEnvelope as unknown as Prisma.InputJsonValue | undefined),
         version: data.version || randomUUID(),
         totpLinkVersion: data.totpLinkVersion ?? (linkChanges ? randomUUID() : undefined),
       },
@@ -485,7 +494,7 @@ export class PrismaResourceRepository implements ResourceRepository {
     name: string;
     mode: string;
     totpAccountId: string | null;
-    totpDelegationEnvelope: any;
+    totpDelegationEnvelope: Prisma.JsonValue;
     version: string;
     totpLinkVersion: string;
     createdAt: Date;
@@ -751,7 +760,7 @@ export class PrismaTOTPRepository implements TOTPRepository {
         initiatingResourceOwnerId: input.initiatingResourceOwnerId,
         accountVersion: input.accountVersion,
         linkPolicyVersion: input.linkPolicyVersion,
-        delegationPolicy: input.delegationPolicy as any,
+        delegationPolicy: input.delegationPolicy as unknown as Prisma.InputJsonValue,
         expiresAt: input.expiresAt,
       },
     });
@@ -763,7 +772,7 @@ export class PrismaTOTPRepository implements TOTPRepository {
       initiatingResourceOwnerId: created.initiatingResourceOwnerId,
       accountVersion: created.accountVersion,
       linkPolicyVersion: created.linkPolicyVersion,
-      delegationPolicy: created.delegationPolicy as any,
+      delegationPolicy: created.delegationPolicy as unknown as TOTPDelegationPolicy,
       expiresAt: created.expiresAt,
       usedAt: created.usedAt,
       createdAt: created.createdAt,
@@ -786,7 +795,7 @@ export class PrismaTOTPRepository implements TOTPRepository {
       initiatingResourceOwnerId: found.initiatingResourceOwnerId,
       accountVersion: found.accountVersion,
       linkPolicyVersion: found.linkPolicyVersion,
-      delegationPolicy: found.delegationPolicy as any,
+      delegationPolicy: found.delegationPolicy as unknown as TOTPDelegationPolicy,
       expiresAt: found.expiresAt,
       usedAt: found.usedAt,
       createdAt: found.createdAt,
@@ -2168,7 +2177,7 @@ export class PrismaApprovalRequestRepository implements ApprovalRequestRepositor
     return result.count;
   }
 
-  private mapPrismaToDomain(row: any): ApprovalRequest {
+  private mapPrismaToDomain(row: PrismaApprovalRequest): ApprovalRequest {
     return {
       id: row.id,
       resourceId: row.resourceId,
@@ -2358,7 +2367,7 @@ export class PrismaApprovalGrantRepository implements ApprovalGrantRepository {
     return result.count === 1;
   }
 
-  private mapRow(row: any): ApprovalGrant {
+  private mapRow(row: PrismaApprovalGrant): ApprovalGrant {
     return {
       id: row.id,
       requestId: row.requestId,

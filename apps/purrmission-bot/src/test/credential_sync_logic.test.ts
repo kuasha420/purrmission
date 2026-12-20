@@ -1,5 +1,6 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert';
+import type { Prisma } from '@prisma/client';
 import { createServices, Services } from '../domain/services.js';
 import { createDiscordPrincipal } from '../domain/principal.js';
 import {
@@ -117,7 +118,7 @@ class MemProjectRepo implements ProjectRepository {
 class MemResourceRepo implements ResourceRepository {
   resources: Resource[] = [];
 
-  async create(input: CreateResourceInput, _tx?: any): Promise<Resource> {
+  async create(input: CreateResourceInput, _tx?: Prisma.TransactionClient): Promise<Resource> {
     const r: Resource = {
       id: input.id ?? randomUUID(),
       name: input.name,
@@ -132,7 +133,11 @@ class MemResourceRepo implements ResourceRepository {
   async findById(id: string): Promise<Resource | null> {
     return this.resources.find((r) => r.id === id) || null;
   }
-  async update(_id: string, _data: Partial<Resource>, _tx?: any): Promise<Resource> {
+  async update(
+    _id: string,
+    _data: Partial<Resource>,
+    _tx?: Prisma.TransactionClient
+  ): Promise<Resource> {
     throw new Error('Not implemented');
   }
   async findManyByIds(ids: string[], query?: string): Promise<Resource[]> {
@@ -158,7 +163,7 @@ class MemResourceRepo implements ResourceRepository {
 class MemGuardianRepo implements GuardianRepository {
   guardians: Guardian[] = [];
 
-  async add(input: AddGuardianInput, _tx?: any): Promise<Guardian> {
+  async add(input: AddGuardianInput, _tx?: Prisma.TransactionClient): Promise<Guardian> {
     const g: Guardian = { ...input, id: input.id ?? randomUUID(), createdAt: new Date() };
     this.guardians.push(g);
     return g;
@@ -174,7 +179,7 @@ class MemGuardianRepo implements GuardianRepository {
       this.guardians.find((g) => g.resourceId === resourceId && g.discordUserId === userId) || null
     );
   }
-  async remove(resourceId: string, userId: string, _tx?: any): Promise<void> {
+  async remove(resourceId: string, userId: string, _tx?: Prisma.TransactionClient): Promise<void> {
     this.guardians = this.guardians.filter(
       (g) => !(g.resourceId === resourceId && g.discordUserId === userId)
     );
@@ -187,7 +192,10 @@ class MemGuardianRepo implements GuardianRepository {
 class MemFieldRepo implements ResourceFieldRepository {
   fields: ResourceField[] = [];
 
-  async create(input: CreateResourceFieldInput, _tx?: any): Promise<ResourceField> {
+  async create(
+    input: CreateResourceFieldInput,
+    _tx?: Prisma.TransactionClient
+  ): Promise<ResourceField> {
     const f: ResourceField = {
       id: randomUUID(),
       ...input,
@@ -204,14 +212,14 @@ class MemFieldRepo implements ResourceFieldRepository {
   async findByResourceAndName(resourceId: string, name: string): Promise<ResourceField | null> {
     return this.fields.find((f) => f.resourceId === resourceId && f.name === name) || null;
   }
-  async update(id: string, value: string, _tx?: any): Promise<ResourceField> {
+  async update(id: string, value: string, _tx?: Prisma.TransactionClient): Promise<ResourceField> {
     const f = this.fields.find((f) => f.id === id);
     if (!f) throw new Error('Not found');
     f.value = value;
     f.version = randomUUID();
     return f;
   }
-  async delete(id: string, _tx?: any): Promise<void> {
+  async delete(id: string, _tx?: Prisma.TransactionClient): Promise<void> {
     this.fields = this.fields.filter((f) => f.id !== id);
   }
   async findById(id: string): Promise<ResourceField | null> {

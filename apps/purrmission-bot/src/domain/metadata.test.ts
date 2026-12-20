@@ -40,8 +40,8 @@ describe('Metadata Projections, Visibility Discovery and Version Rotations', () 
       assert.strictEqual(metadataList.length, 1);
       const meta = metadataList[0];
       assert.strictEqual(meta.accountName, 'my-bank');
-      assert.strictEqual((meta as any).secret, undefined);
-      assert.strictEqual((meta as any).backupKey, undefined);
+      assert.strictEqual((meta as unknown as Record<string, unknown>).secret, undefined);
+      assert.strictEqual((meta as unknown as Record<string, unknown>).backupKey, undefined);
     });
 
     it('should query ResourceField metadata without returning value', async () => {
@@ -69,13 +69,13 @@ describe('Metadata Projections, Visibility Discovery and Version Rotations', () 
       );
       assert.ok(metaField);
       assert.strictEqual(metaField.name, 'password');
-      assert.strictEqual((metaField as any).value, undefined);
+      assert.strictEqual((metaField as unknown as Record<string, unknown>).value, undefined);
 
       // Metadata findByResourceId has no value
       const metaList = await repos.resourceFields.findMetadataByResourceId(res.id);
       assert.strictEqual(metaList.length, 1);
       assert.strictEqual(metaList[0].name, 'password');
-      assert.strictEqual((metaList[0] as any).value, undefined);
+      assert.strictEqual((metaList[0] as unknown as Record<string, unknown>).value, undefined);
     });
   });
 

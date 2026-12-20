@@ -23,12 +23,14 @@ describe('validate-env.cjs', () => {
       fs.writeFileSync(testEnvPath, envContent);
     }
 
+    const childEnv: NodeJS.ProcessEnv = {
+      PATH: process.env.PATH,
+      ENV_PATH_OVERRIDE: envContent !== null ? testEnvPath : '/non/existent/.env',
+    };
+
     return spawnSync('node', [scriptPath], {
       cwd: process.cwd(), // Run in root to find node_modules
-      env: {
-        ...process.env,
-        ENV_PATH_OVERRIDE: envContent !== null ? testEnvPath : '/non/existent/.env',
-      },
+      env: childEnv,
       encoding: 'utf-8',
     });
   }

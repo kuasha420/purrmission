@@ -11,7 +11,11 @@ import { restoreLegacyAuditLogs, stageLegacyAuditLogs } from './legacy-audit-upg
 
 const RECONCILIATION_TABLES = ['Environment', 'Guardian', 'Project', 'Resource'] as const;
 const HARDENING_MIGRATION = '20260724110200_rbac_dashboard_hardening_remediations';
-const LEGACY_STAGE_TABLES = ['Project', 'Resource', 'TOTPAccount'] as const;
+const CORE_LEGACY_STAGE_TABLES = ['Project', 'Resource', 'TOTPAccount'] as const;
+const CORE_LEGACY_STAGE_TABLE_NAMES = CORE_LEGACY_STAGE_TABLES.map(
+  (table) => `_purrmission_stage_${table}`
+);
+const LEGACY_STAGE_TABLES = ['Project', 'Resource', 'TOTPAccount', 'ApprovalRequest'] as const;
 const LEGACY_STAGE_TABLE_NAMES = LEGACY_STAGE_TABLES.map((table) => `_purrmission_stage_${table}`);
 
 export type MigrationDatabaseState = 'FRESH' | 'INITIALIZED';
@@ -96,8 +100,21 @@ async function presentLegacyStageTables(prisma: PrismaClient): Promise<string[]>
   return present;
 }
 
+function isLegacyThreeTableStage(present: readonly string[]): boolean {
+  return (
+    present.length === CORE_LEGACY_STAGE_TABLE_NAMES.length &&
+    CORE_LEGACY_STAGE_TABLE_NAMES.every((tableName) => present.includes(tableName))
+  );
+}
+
 function assertCompleteLegacyStage(present: readonly string[]): void {
-  if (present.length === 0 || present.length === LEGACY_STAGE_TABLE_NAMES.length) return;
+  if (
+    present.length === 0 ||
+    present.length === LEGACY_STAGE_TABLE_NAMES.length ||
+    isLegacyThreeTableStage(present)
+  ) {
+    return;
+  }
   const missing = LEGACY_STAGE_TABLE_NAMES.filter((tableName) => !present.includes(tableName));
   throw new Error(
     `Incomplete hardening recovery stage detected. Present: ${present.join(', ')}; missing: ${missing.join(', ')}. Refusing to ignore recoverable credential data.`
@@ -121,10 +138,11 @@ export async function stageLegacyHardeningRows(prisma: PrismaClient): Promise<bo
   await prisma.$executeRawUnsafe('PRAGMA foreign_keys=OFF');
   try {
     await prisma.$transaction(async (tx) => {
-      if (!stageAlreadyExists) {
-        for (const table of LEGACY_STAGE_TABLES) {
+      for (const table of LEGACY_STAGE_TABLES) {
+        const stageTableName = `_purrmission_stage_${table}`;
+        if (!presentStageTables.includes(stageTableName)) {
           await tx.$executeRawUnsafe(
-            `CREATE TABLE "_purrmission_stage_${table}" AS SELECT * FROM "${table}" WHERE 0`
+            `CREATE TABLE "${stageTableName}" AS SELECT * FROM "${table}" WHERE 0`
           );
         }
       }
@@ -158,9 +176,12 @@ export async function restoreLegacyHardeningRows(prisma: PrismaClient): Promise<
     throw new Error('Refusing to restore staged rows before the hardening migration is applied.');
   }
 
+  const hasApprovalRequestStage = !isLegacyThreeTableStage(presentStageTables);
+  const stagedTables = hasApprovalRequestStage ? LEGACY_STAGE_TABLES : CORE_LEGACY_STAGE_TABLES;
+
   await prisma.$transaction(async (tx) => {
     const expected = new Map<string, number>();
-    for (const table of LEGACY_STAGE_TABLES) {
+    for (const table of stagedTables) {
       expected.set(table, await rowCount(tx, `_purrmission_stage_${table}`));
       if ((await rowCount(tx, table)) > 0 && (expected.get(table) ?? 0) > 0) {
         throw new Error(`Refusing to merge staged ${table} rows into a non-empty destination.`);
@@ -189,7 +210,50 @@ export async function restoreLegacyHardeningRows(prisma: PrismaClient): Promise<
               "createdAt", "updatedAt"
        FROM "_purrmission_stage_Project"`
     );
-    for (const table of LEGACY_STAGE_TABLES) {
+    if (hasApprovalRequestStage) {
+      await tx.$executeRawUnsafe(
+        `INSERT INTO "ApprovalRequest"
+           ("id", "resourceId", "status", "context", "requesterId", "requesterType",
+            "authKind", "authFamily", "audience", "action", "targetType",
+            "targetVersion", "policyVersion", "callbackUrl", "deliveryState",
+            "createdAt", "expiresAt", "resolvedBy", "resolvedAt",
+            "discordMessageId", "discordChannelId")
+         SELECT
+           ar."id",
+           ar."resourceId",
+           ar."status",
+           ar."context",
+           'legacy',
+           'DISCORD_USER',
+           'DISCORD',
+           'DISCORD',
+           'purrmission-bot',
+           'resource.view',
+           'RESOURCE',
+           (SELECT r."version" FROM "Resource" r WHERE r."id" = ar."resourceId"),
+           COALESCE((
+             SELECT '29:purrmission.target-version.v1|23:project-resource-policy|' ||
+                    length(CAST(p."policyVersion" AS BLOB)) || ':' || p."policyVersion" || '|' ||
+                    length(CAST(r."version" AS BLOB)) || ':' || r."version"
+             FROM "Environment" e
+             JOIN "Project" p ON p."id" = e."projectId"
+             JOIN "Resource" r ON r."id" = e."resourceId"
+             WHERE e."resourceId" = ar."resourceId"
+             ORDER BY e."id"
+             LIMIT 1
+           ), (SELECT r."version" FROM "Resource" r WHERE r."id" = ar."resourceId")),
+           ar."callbackUrl",
+           'PENDING',
+           ar."createdAt",
+           COALESCE(ar."expiresAt", CURRENT_TIMESTAMP),
+           ar."resolvedBy",
+           ar."resolvedAt",
+           ar."discordMessageId",
+           ar."discordChannelId"
+         FROM "_purrmission_stage_ApprovalRequest" ar`
+      );
+    }
+    for (const table of stagedTables) {
       const actual = await rowCount(tx, table);
       if (actual !== expected.get(table)) {
         throw new Error(
@@ -207,7 +271,7 @@ export async function restoreLegacyHardeningRows(prisma: PrismaClient): Promise<
     }
     // Keep value restoration and removal of every seed-bearing recovery table in one SQLite
     // transaction. An interruption therefore leaves either the complete stage or no stage.
-    for (const table of LEGACY_STAGE_TABLES) {
+    for (const table of stagedTables) {
       await tx.$executeRawUnsafe(`DROP TABLE "_purrmission_stage_${table}"`);
     }
   });

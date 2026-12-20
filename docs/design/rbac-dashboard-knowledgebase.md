@@ -26,7 +26,7 @@
 | 2    | #119      | Verified and closed at `b4139782`; exact metadata/version and migration gates pass       |
 | 3    | #120/#121 | Verified and closed via PRs #150 and #151                                                |
 | 4    | #122      | Verified and closed via PR #153 (Approval Request V2 & grants)                           |
-| 5    | #123/#127 | Verified and closed via PRs #154 and #155 (Delivery leases, SSRF, & DomainPorts)         |
+| 5    | #123/#127 | Verified and closed via PRs #155 and #156 (Delivery leases, SSRF, & DomainPorts)         |
 | 6    | #128/#129 | Verified and closed via PRs #157 and #158 (Discord & Fastify HTTP DomainPorts cutover)   |
 | 7    | #130      | Verified and closed via PR #159 (Pawthy CLI DomainPorts cutover)                         |
 | 8    | #124      | Ready; Cross-surface integration and regression conformance gate                         |
