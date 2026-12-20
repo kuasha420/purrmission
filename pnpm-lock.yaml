@@ -5,21 +5,18 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@humanfs/node': ^0.16.8
+  '@humanfs/node@>=0.16.0 <0.17.0': ^0.16.8
   ajv@<7.0.0: ^6.14.0
   ajv@>=8.0.0 <9.0.0: ^8.18.0
   brace-expansion@<2.0.0: ^1.1.21
   brace-expansion@>=2.0.0 <3.0.0: ^2.1.7
-  cross-spawn: ^7.1.1
-  defu: ^6.1.5
+  cross-spawn@>=7.0.0 <8.0.0: ^7.1.1
+  defu@>=6.0.0 <7.0.0: ^6.1.5
   effect@>=3.0.0 <4.0.0: ^3.22.1
-  fast-uri: ^3.1.9
-  find-my-way: ^9.7.0
-  flatted: ^3.4.2
-  follow-redirects: ^1.16.0
-  form-data: ^4.0.6
+  fast-uri@>=3.0.0 <4.0.0: ^3.1.9
+  flatted@>=3.0.0 <4.0.0: ^3.4.2
   js-yaml@>=4.0.0 <5.0.0: ^4.3.2
-  lodash: ^4.18.0
+  lodash@>=4.0.0 <5.0.0: ^4.18.0
   minimatch@<4.0.0: ^3.1.4
   minimatch@>=9.0.0 <10.0.0: ^9.0.7
   picomatch@<3.0.0: ^2.3.2
@@ -1515,6 +1512,9 @@ packages:
 
   fast-uri@3.1.9:
     resolution: {integrity: sha512-hS/0Wt3Ya043oKXs0sIxrMpKQITXhMLIrVAKKXi4gozGC9v7YRWVnXIZzjNPTO02M9BdxLCWqK1yRXgNziVyJQ==}
+
+  fast-uri@4.2.4:
+    resolution: {integrity: sha512-ARrctoImibWG27hlPe0Gc93d6HwZBYipqd9QhnXyYzS101vKmqx2J/1R8kzhnnYTph0umtJqu9rqIuYtVDaAOg==}
 
   fastify-plugin@5.1.0:
     resolution: {integrity: sha512-FAIDA8eovSt5qcDgcBvDuX/v0Cjz0ohGhENZ/wpc3y+oZCY2afZ9Baqql3g/lC+OHRnciQol4ww7tuthOb9idw==}
@@ -3732,7 +3732,7 @@ snapshots:
       '@fastify/merge-json-schemas': 0.2.1
       ajv: 8.20.0
       ajv-formats: 3.0.1(ajv@8.20.0)
-      fast-uri: 3.1.9
+      fast-uri: 4.2.4
       json-schema-ref-resolver: 3.0.0
       rfdc: 1.4.1
 
@@ -3743,6 +3743,8 @@ snapshots:
       fast-decode-uri-component: 1.0.1
 
   fast-uri@3.1.9: {}
+
+  fast-uri@4.2.4: {}
 
   fastify-plugin@5.1.0: {}
 

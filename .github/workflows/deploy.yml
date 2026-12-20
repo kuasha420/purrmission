@@ -22,6 +22,7 @@ on:
       - 'scripts/deploy-migrations.ts'
       - 'scripts/backup-db.ts'
       - 'scripts/backup-db-cli.ts'
+      - 'scripts/legacy-audit-upgrade.ts'
       - 'scripts/reconcile-guardians-owners.ts'
       - 'scripts/validate-env.cjs'
   workflow_dispatch:
@@ -36,8 +37,6 @@ jobs:
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v3
-        with:
-          version: 9
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -59,7 +58,7 @@ jobs:
           find apps/purrmission-bot/dist -type f -exec sha256sum {} \; | sort > dist-checksums.txt
           find dist-scripts -type f -exec sha256sum {} \; | sort >> dist-checksums.txt
           sha256sum package.json pnpm-lock.yaml ecosystem.config.cjs .nvmrc >> dist-checksums.txt
-          sha256sum scripts/deploy-migrations.ts scripts/reconcile-guardians-owners.ts scripts/validate-env.cjs >> dist-checksums.txt
+          sha256sum scripts/deploy-migrations.ts scripts/legacy-audit-upgrade.ts scripts/reconcile-guardians-owners.ts scripts/validate-env.cjs >> dist-checksums.txt
           cat dist-checksums.txt
 
       - name: Deploy Commands
@@ -89,6 +88,7 @@ jobs:
             dist-scripts
             dist-checksums.txt
             scripts/deploy-migrations.ts
+            scripts/legacy-audit-upgrade.ts
             scripts/reconcile-guardians-owners.ts
             scripts/validate-env.cjs
 
@@ -224,7 +224,7 @@ jobs:
           key: ${{ secrets.SSH_KEY }}
           port: ${{ secrets.SSH_PORT || 22 }}
           target: ${{ secrets.SSH_TARGET }}
-          source: 'apps,package.json,pnpm-lock.yaml,pnpm-workspace.yaml,ecosystem.config.cjs,.nvmrc,dist-checksums.txt,prisma,dist-scripts,scripts/deploy-migrations.ts,scripts/reconcile-guardians-owners.ts,scripts/validate-env.cjs'
+          source: 'apps,package.json,pnpm-lock.yaml,pnpm-workspace.yaml,ecosystem.config.cjs,.nvmrc,dist-checksums.txt,prisma,dist-scripts,scripts/deploy-migrations.ts,scripts/legacy-audit-upgrade.ts,scripts/reconcile-guardians-owners.ts,scripts/validate-env.cjs'
 
       - name: Verify deployment integrity
         uses: appleboy/ssh-action@v1

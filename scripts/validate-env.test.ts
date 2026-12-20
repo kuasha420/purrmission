@@ -23,14 +23,10 @@ describe('validate-env.cjs', () => {
       fs.writeFileSync(testEnvPath, envContent);
     }
 
-    const childEnv: NodeJS.ProcessEnv = { ...process.env };
-    delete childEnv.DISCORD_BOT_TOKEN;
-    delete childEnv.DISCORD_CLIENT_ID;
-    delete childEnv.DISCORD_GUILD_ID;
-    delete childEnv.ENCRYPTION_KEY;
-    delete childEnv.DATABASE_URL;
-    delete childEnv.APP_PORT;
-    childEnv.ENV_PATH_OVERRIDE = envContent !== null ? testEnvPath : '/non/existent/.env';
+    const childEnv: NodeJS.ProcessEnv = {
+      PATH: process.env.PATH,
+      ENV_PATH_OVERRIDE: envContent !== null ? testEnvPath : '/non/existent/.env',
+    };
 
     return spawnSync('node', [scriptPath], {
       cwd: process.cwd(), // Run in root to find node_modules

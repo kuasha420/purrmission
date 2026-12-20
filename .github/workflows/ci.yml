@@ -8,9 +8,12 @@ on:
     branches:
       - master
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -23,8 +26,6 @@ jobs:
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v3
-        with:
-          version: 9
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -36,6 +37,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Generate & Validate Prisma Client
+        env:
+          DATABASE_URL: 'file:./data/ci.db'
         run: |
           pnpm prisma:generate
           pnpm exec prisma validate
