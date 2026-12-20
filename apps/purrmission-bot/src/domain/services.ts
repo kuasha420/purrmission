@@ -2654,14 +2654,15 @@ export class ResourceService {
               : 'DISCORD';
       const audience = userPrincipal.audience || 'purrmission-bot';
 
-      if (!this.deps.approval) {
+      const approvalService = this.deps.approval;
+      if (!approvalService) {
         throw new AccessDeniedError(
           'Approval service dependency not available for grant consumption.'
         );
       }
 
       await this.runTransaction(async (tx) => {
-        await this.deps.approval!.consumeGrant(
+        await approvalService.consumeGrant(
           grantId,
           userPrincipal,
           'totp.code.read',
@@ -2996,6 +2997,7 @@ export class ResourceService {
         payload: { fieldName: name },
       });
     } else if (grantId && this.deps.approval) {
+      const approvalService = this.deps.approval;
       // Delegated access via grant
       const versions = await resolveTargetVersions(
         this.deps.repositories,
@@ -3017,7 +3019,7 @@ export class ResourceService {
 
       try {
         await this.runTransaction(async (tx) => {
-          await this.deps.approval!.consumeGrant(
+          await approvalService.consumeGrant(
             grantId,
             principal,
             'secret.value.read',

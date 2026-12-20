@@ -15,7 +15,7 @@ import {
   autocomplete,
 } from './twoFa.js';
 import type { CommandContext } from './context.js';
-import type { TOTPAccount } from '../../domain/models.js';
+import type { TOTPAccount, TOTPAccountMetadata } from '../../domain/models.js';
 import type { TOTPRepository } from '../../domain/repositories.js';
 import type { AuditService } from '../../domain/audit.js';
 import { AccessDeniedError } from '../../domain/auth.js';
@@ -335,7 +335,7 @@ describe('twoFa command module', () => {
   describe('handleList2FA', () => {
     it('should list personal accounts', async () => {
       mockTotpRepository.findMetadataByOwnerDiscordUserId = mock.fn(
-        async () => [{ accountName: 'Google' }, { accountName: 'AWS' }] as any
+        async () => [{ accountName: 'Google' }, { accountName: 'AWS' }] as TOTPAccountMetadata[]
       );
 
       await handleList2FA(
@@ -582,7 +582,8 @@ describe('twoFa command module', () => {
       mockInteraction.options.getFocused = mock.fn(() => ({ name: 'account', value: 'goog' }));
 
       mockTotpRepository.findMetadataByOwnerDiscordUserId = mock.fn(
-        async () => [{ accountName: 'Google-Personal' }, { accountName: 'AWS' }] as any
+        async () =>
+          [{ accountName: 'Google-Personal' }, { accountName: 'AWS' }] as TOTPAccountMetadata[]
       );
 
       await handleTwoFaAutocomplete(

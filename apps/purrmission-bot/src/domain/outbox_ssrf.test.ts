@@ -2,7 +2,7 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert';
 import { isPublicIP, SSRFSafeWebhookClient } from './webhook.js';
 import { createInMemoryRepositories } from './repositories.mock.js';
-import { ResourceService, ApprovalService } from './services.js';
+import { ResourceService, ApprovalService, type ServiceDependencies } from './services.js';
 import { ProjectService } from './project.js';
 import { DomainPortsImpl } from './ports_impl.js';
 import { ValidationError } from './errors.js';
@@ -21,7 +21,7 @@ describe('SSRF Protection, Idempotent Outbox, and Batch Secrets API', () => {
   beforeEach(() => {
     repos = createInMemoryRepositories();
     const audit = new AuditService({ repositories: repos });
-    const deps: any = { repositories: repos, audit };
+    const deps: ServiceDependencies = { repositories: repos, audit };
     approvalService = new ApprovalService(deps);
     deps.approval = approvalService;
     resourceService = new ResourceService(deps);
