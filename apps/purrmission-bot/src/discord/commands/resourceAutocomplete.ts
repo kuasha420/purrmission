@@ -1,5 +1,6 @@
 import type { AutocompleteInteraction } from 'discord.js';
 import type { CommandContext } from './context.js';
+import { getValidGuardianAssignmentsForUser } from '../../domain/policy.js';
 
 const MAX_AUTOCOMPLETE_RESULTS = 25;
 
@@ -16,24 +17,7 @@ export async function handleResourceIdAutocomplete(
   const query = String(focusedOption.value).trim().toLowerCase();
   const userId = interaction.user.id;
 
-  const assignments = await context.repositories.guardians.findByUserId(userId);
-  const validAssignments = (
-    await Promise.all(
-      assignments.map(async (assignment) => {
-        if (assignment.role !== 'OWNER' || !context.repositories.projects) {
-          return assignment;
-        }
-        const linkedEnv = await context.repositories.projects.findEnvironmentByResourceId(
-          assignment.resourceId
-        );
-        if (!linkedEnv) {
-          return assignment;
-        }
-        const project = await context.repositories.projects.findById(linkedEnv.projectId);
-        return project?.ownerId === userId ? assignment : null;
-      })
-    )
-  ).filter((g): g is NonNullable<typeof g> => g !== null);
+  const validAssignments = await getValidGuardianAssignmentsForUser(context.repositories, userId);
 
   if (validAssignments.length === 0) {
     await interaction.respond([]);

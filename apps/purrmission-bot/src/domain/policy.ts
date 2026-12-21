@@ -42,6 +42,51 @@ export interface EffectiveGuardianRepositories {
   projects: Pick<ProjectRepository, 'findById' | 'findEnvironmentByResourceId'>;
 }
 
+export interface UserGuardianAssignmentRepositories {
+  guardians: Pick<GuardianRepository, 'findByUserId'>;
+  projects?: Pick<ProjectRepository, 'findById' | 'findEnvironmentByResourceId'>;
+}
+
+/**
+ * Determine whether a stored Guardian assignment remains valid under canonical
+ * Project/Resource ownership rules. Stale legacy OWNER mirrors on project-linked
+ * Resources fail closed unless the assignee is the canonical Project Owner.
+ */
+export async function isValidGuardianAssignment(
+  repositories: Pick<UserGuardianAssignmentRepositories, 'projects'>,
+  assignment: Guardian
+): Promise<boolean> {
+  if (assignment.role !== 'OWNER' || !repositories.projects) {
+    return true;
+  }
+  const linkedEnv = await repositories.projects.findEnvironmentByResourceId(assignment.resourceId);
+  if (!linkedEnv) {
+    return true;
+  }
+  const project = await repositories.projects.findById(linkedEnv.projectId);
+  return project?.ownerId === assignment.discordUserId;
+}
+
+/**
+ * Retrieve a user's valid Guardian/Owner assignments after applying canonical
+ * linked-resource ownership validation.
+ *
+ * This helper is for resource discovery/listing and is NOT an authorization check
+ * (use `hasCapability` for all policy decisions).
+ */
+export async function getValidGuardianAssignmentsForUser(
+  repositories: UserGuardianAssignmentRepositories,
+  discordUserId: string
+): Promise<Guardian[]> {
+  const assignments = (await repositories.guardians.findByUserId(discordUserId)) || [];
+  const validated = await Promise.all(
+    assignments.map(async (assignment) =>
+      (await isValidGuardianAssignment(repositories, assignment)) ? assignment : null
+    )
+  );
+  return validated.filter((assignment): assignment is Guardian => assignment !== null);
+}
+
 /**
  * Retrieve explicit Guardians plus canonical Project/Resource ownership recipients for
  * notification fan-out and Owner-authorized Guardian listings.

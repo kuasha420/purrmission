@@ -345,6 +345,38 @@ describe('handleResourceAutocomplete', () => {
     assert.match(await runList('real-owner'), new RegExp(linkedResId));
     assert.match(await runList('real-guardian'), new RegExp(linkedResId));
 
+    const runAutocomplete = async (
+      userId: string
+    ): Promise<Array<{ name: string; value: string }>> => {
+      let choices: Array<{ name: string; value: string }> = [];
+      await handleResourceAutocomplete(
+        {
+          id: `auto-${userId}`,
+          user: { id: userId },
+          options: {
+            getSubcommandGroup: () => null,
+            getSubcommand: () => null,
+            getFocused: () => ({ name: 'resource-id', value: '' }),
+          },
+          respond: async (items: Array<{ name: string; value: string }>) => {
+            choices = items;
+          },
+        } as unknown as AutocompleteInteraction,
+        commandContext
+      );
+      return choices;
+    };
+
+    assert.deepStrictEqual(await runAutocomplete('stale-owner'), []);
+    assert.deepStrictEqual(
+      (await runAutocomplete('real-owner')).map((c) => c.value),
+      [linkedResId]
+    );
+    assert.deepStrictEqual(
+      (await runAutocomplete('real-guardian')).map((c) => c.value),
+      [linkedResId]
+    );
+
     // Owner adding a field passes typed principal and persists field + audit
     let addReply = '';
     await handleResourceCommand(

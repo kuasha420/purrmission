@@ -16,7 +16,7 @@ import { logger } from '../../logging/logger.js';
 import { env } from '../../config/env.js';
 import type { Capability } from '../../domain/models.js';
 import { rateLimiter } from '../../infra/rateLimit.js';
-import { hasCapability } from '../../domain/policy.js';
+import { getValidGuardianAssignmentsForUser, hasCapability } from '../../domain/policy.js';
 import { handleResourceIdAutocomplete } from './resourceAutocomplete.js';
 import { createDiscordPrincipal } from '../../domain/principal.js';
 
@@ -537,24 +537,7 @@ async function handleResourceList(
 ): Promise<void> {
   const userId = interaction.user.id;
 
-  const guardianAssignments = await context.repositories.guardians.findByUserId(userId);
-  const validAssignments = (
-    await Promise.all(
-      guardianAssignments.map(async (assignment) => {
-        if (assignment.role !== 'OWNER' || !context.repositories.projects) {
-          return assignment;
-        }
-        const linkedEnv = await context.repositories.projects.findEnvironmentByResourceId(
-          assignment.resourceId
-        );
-        if (!linkedEnv) {
-          return assignment;
-        }
-        const project = await context.repositories.projects.findById(linkedEnv.projectId);
-        return project?.ownerId === userId ? assignment : null;
-      })
-    )
-  ).filter((g): g is NonNullable<typeof g> => g !== null);
+  const validAssignments = await getValidGuardianAssignmentsForUser(context.repositories, userId);
 
   if (validAssignments.length === 0) {
     await interaction.reply({
