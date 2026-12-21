@@ -50,14 +50,18 @@ Executing the #124 static audit and production-SQLite integration gate against `
    - Removed the `project.view` fallback in `DomainPortsImpl.getApprovalRequest` that previously allowed Project Writers and Readers to read other users' approval requests and `grantId`s via `GET /api/requests/:id`.
    - Replaced raw subject comparison with canonical `hasCapability(..., 'request.view-own', ...)` + `hasCapability(..., 'request.queue.view', ...)`.
    - Moved `SECRET_REVEAL` audit persistence in `DomainPortsImpl.revealSecrets` ahead of decryption so audit failures fail closed before any ciphertext is decrypted.
-4. **Enforced capability checks inside `ResourceService.{createField,deleteField}` and stale-`OWNER` filtering in Discord discovery (`domain/services.ts`, `discord/client.ts`, `discord/commands/resource.ts`, `discord/commands/resourceAutocomplete.ts`)**:
+4. **Enforced capability checks inside `ResourceService.{createField,deleteField}` and centralized linked-`OWNER` validation in `domain/policy.ts` (`domain/policy.ts`, `domain/services.ts`, `discord/client.ts`, `discord/commands/resource.ts`, `discord/commands/resourceAutocomplete.ts`)**:
    - `createField` and `deleteField` now enforce `secret.write` / `secret.delete` inside the domain service and record true `decision.reasonCode` / `decision.authoritySources` (e.g. `WRITER` vs `OWNER`).
-   - Discord `/resource list`, `resource-id` autocomplete, and DM `status` handler now filter stale legacy `OWNER` mirrors on project-linked resources via canonical project ownership / `request.queue.view` (and wrap DM `status` in `correlationStorage`).
+   - Added `isValidGuardianAssignment` and `getValidGuardianAssignmentsForUser` in `domain/policy.ts` so Discord `/resource list` and `resource-id` autocomplete share one domain-layer predicate for filtering stale legacy `OWNER` mirrors on project-linked resources (and wrapped DM `status` in `correlationStorage` + `request.queue.view`).
 5. **Fixed 3 production SQLite interactive-transaction deadlocks (`domain/repositories.ts`, `domain/services.ts`)**:
    - Running real Prisma SQLite (`connection_limit=1`) exposed three places where queries inside `prisma.$transaction(async (tx) => ...)` invoked `this.prisma` outside `tx`, causing 5000ms SQLite transaction timeouts:
      1. `ResourceFieldRepository.findMetadataByResourceAndName` / `findByResourceAndName` now accept `tx` and are passed `tx` inside `setSecrets` and `upsertField`.
      2. `ResourceService.createTOTPDelegationConsent` now evaluates `hasCapability` before entering `runTransaction`.
      3. `ApprovalService.recordDecision` now passes `tx` to `repositories.totp.findMetadataById` and `repositories.totp.findDelegationConsentById` (which now accepts `tx`).
+6. **Aligned device-flow `PAWTHY_SCOPES`, grant scope enforcement, and `revealSecrets` audit attribution (`domain/auth.ts`, `domain/services.ts`, `domain/ports_impl.ts`)**:
+   - Updated `PAWTHY_SCOPES` minted by `AuthService.exchangeCodeForToken` to the exact least-privilege CLI scope set (`project.create`, `project.view`, `environment.create`, `environment.view`, `resource.view`, `secret.metadata.read`, `secret.value.read`, `secret.write`, `request.create`, `request.view-own`, `request.cancel-own`, `grant.consume`, `token.manage-own`) so real device-flow `pawthy login -> init -> push -> pull -> tokens` workflows operate end-to-end while excluding destructive/admin, TOTP, approval-queue/decision, callback, and audit scopes.
+   - Enforced `grant.consume` scope validation in `ApprovalService.consumeGrant` for scoped credentials.
+   - Preserved real `hasCapability` `reasonCode`/`authoritySources` and `correlationStorage` surface in `DomainPortsImpl.revealSecrets` audit records.
 
 ---
 
@@ -151,7 +155,7 @@ Exact commands executed on `feat/issue-124-conformance-gate` under Node `v24.12.
 | Formatting                                  | `pnpm format:check`                                                 | **PASS** (exit 0) | All matched files formatted                                                                                                                                                                                                                                            |
 | Linting                                     | `pnpm exec eslint . --max-warnings=0`                               | **PASS** (exit 0) | `0` errors, `0` warnings                                                                                                                                                                                                                                               |
 | TypeScript & script build                   | `pnpm build`                                                        | **PASS** (exit 0) | `@purrfecthq/purrmission-bot`, `@psl-oss/pawthy`, and `build:scripts` all green                                                                                                                                                                                        |
-| Complete test suite                         | `pnpm test` (`agyis test --full`)                                   | **PASS** (exit 0) | **572 / 572** passing (`330` bot incl. 15 real-SQLite `#124` conformance tests, `200` Pawthy, `42` ops; `0` failed, `0` skipped)                                                                                                                                       |
+| Complete test suite                         | `pnpm test` (`agyis test --full`)                                   | **PASS** (exit 0) | **575 / 575** passing (`333` bot incl. 16 real-SQLite `#124` conformance tests, `200` Pawthy, `42` ops; `0` failed, `0` skipped)                                                                                                                                       |
 | Migration fresh + populated + resume        | `pnpm dev:ops:test`                                                 | **PASS** (exit 0) | Fresh DB, populated legacy rows, legacy audit upgrade, 3-table & 4-table interrupted-stage resume                                                                                                                                                                      |
 | Representative live-shape upgrade rehearsal | Isolated offline rehearsal against frozen pre-hardening DB snapshot | **PASS** (exit 0) | `13 -> 22` migrations (`REHEARSAL_VERDICT: PASS`); `PRAGMA integrity_check = ok`; `0` FK violations; all pre-existing `TOTPAccount`, `ResourceField`, `ApprovalRequest`, and `AuditLog` ciphertexts/records preserved byte-for-byte with legacy audit anchors verified |
 
@@ -175,9 +179,7 @@ Exact commands executed on `feat/issue-124-conformance-gate` under Node `v24.12.
 
 ## 6. Residual Non-Blocking Items Handed to #126
 
-1. **Default `PAWTHY_SCOPES` (`apps/purrmission-bot/src/domain/auth.ts:49`)**:
-   - Device-flow login currently mints `PAWTHY_TOKEN` credentials with minimal scopes `['project.view', 'environment.view', 'resource.view', 'request.create']` (verified by `auth.test.ts`). Extending interactive CLI device-flow consent to request write/reveal scopes (`project.create`, `environment.create`, `secret.write`, `secret.value.read`, `request.view-own`, `grant.consume`) or explicit scoped token elevation should be tracked as a follow-up enhancement when #109 / #126 reviews CLI scope ergonomics.
-2. **Audit `pnpm audit` Residual Advisories (2 High, 0 Critical)**:
+1. **Audit `pnpm audit` Residual Advisories (2 High, 0 Critical)**:
    - Remaining 2 advisories are upstream major-version transitive pins (`zod@3.x` awaiting `zod@4`, and Prisma 6 `@prisma/config` transitive `deepmerge-ts` awaiting Prisma 7), tracked separately from RBAC prerequisite conformance.
-3. **Production Offsite Backup Gate (#105)**:
+2. **Production Offsite Backup Gate (#105)**:
    - Code implementation merged in PR #149 and unit-tested; live offsite mount and restore verification remain a mandatory production deployment blocker.

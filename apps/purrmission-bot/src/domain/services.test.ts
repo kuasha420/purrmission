@@ -392,4 +392,59 @@ describe('ApprovalService', () => {
       assert.strictEqual(delegation.ownerDiscordUserId, 'totp-owner');
     });
   });
+
+  describe('consumeGrant scope enforcement', () => {
+    it('allows scoped credentials with grant.consume and denies those without it', async () => {
+      const repos = createInMemoryRepositories();
+      const svcs = createServices({ repositories: repos });
+      const owner = createDiscordPrincipal('owner-grant');
+      const { resource } = await svcs.resource.createResource('Grant Res', owner);
+      await svcs.resource.createField(resource.id, 'API_KEY', 'secret-val', owner);
+
+      const scopedRequesterWithout = {
+        type: 'PAWTHY_TOKEN' as const,
+        id: 'cred-1',
+        subjectId: 'req-grant',
+        authKind: 'PAWTHY' as const,
+        audience: 'cli',
+        scopes: ['request.create', 'secret.value.read'],
+      };
+      const scopedRequesterWith = {
+        ...scopedRequesterWithout,
+        scopes: ['request.create', 'secret.value.read', 'grant.consume'],
+      };
+
+      const reqRes = await svcs.approval.createApprovalRequest({
+        resourceId: resource.id,
+        principal: scopedRequesterWith,
+        action: 'secret.value.read',
+        targetKey: 'API_KEY',
+      });
+      assert.ok(reqRes.success && reqRes.request);
+
+      const decRes = await svcs.approval.recordDecision(reqRes.request.id, 'APPROVE', owner);
+      assert.ok(decRes.success && decRes.grant);
+      const grant = decRes.grant;
+
+      await assert.rejects(
+        svcs.approval.consumeGrant(
+          grant.id,
+          scopedRequesterWithout,
+          'secret.value.read',
+          grant.targetVersion,
+          grant.policyVersion
+        ),
+        /grant\.consume/i
+      );
+
+      const consumed = await svcs.approval.consumeGrant(
+        grant.id,
+        scopedRequesterWith,
+        'secret.value.read',
+        grant.targetVersion,
+        grant.policyVersion
+      );
+      assert.strictEqual(consumed.id, grant.id);
+    });
+  });
 });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 import { AccessDeniedError } from './auth.js';
 import { ConflictError } from './errors.js';
+import type { Principal } from './models.js';
 import { createDiscordPrincipal } from './principal.js';
 import { createInMemoryRepositories } from './repositories.mock.js';
 import { createServices } from './services.js';
@@ -335,6 +336,23 @@ describe('Approval Request V2, Immutable Grants, and Atomic Consumption (Issue #
         (err: unknown) =>
           err instanceof AccessDeniedError &&
           (err as Error).message.includes('Target state version mismatch')
+      );
+
+      // Scoped credential without grant.consume fails closed
+      const scopedRequester: Principal = {
+        ...requester,
+        scopes: ['secret.value.read'],
+      };
+      await assert.rejects(
+        services.approval.consumeGrant(
+          grant.id,
+          scopedRequester,
+          'secret.value.read',
+          grant.targetVersion,
+          grant.policyVersion
+        ),
+        (err: unknown) =>
+          err instanceof AccessDeniedError && (err as Error).message.includes('grant.consume')
       );
     });
   });

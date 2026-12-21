@@ -387,6 +387,8 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
       const projections = events.map((e) => (e.payload as { projection?: string })?.projection);
       assert.ok(projections.includes('SELECTED_KEYS'));
       assert.ok(projections.includes('FULL_BUNDLE'));
+      assert.equal(events[0].reasonCode, 'OWNER');
+      assert.deepEqual(events[0].authoritySources, ['PROJECT_OWNER']);
     });
   });
 

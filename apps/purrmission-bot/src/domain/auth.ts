@@ -46,7 +46,21 @@ export class SlowDownError extends Error {
 const DEFAULT_TOKEN_EXPIRY_DAYS = 90;
 const MAX_APPROVAL_ATTEMPTS = 8;
 const MAX_POLL_ATTEMPTS = 120;
-const PAWTHY_SCOPES = ['project.view', 'environment.view', 'resource.view', 'request.create'];
+export const PAWTHY_SCOPES = [
+  'project.create',
+  'project.view',
+  'environment.create',
+  'environment.view',
+  'resource.view',
+  'secret.metadata.read',
+  'secret.value.read',
+  'secret.write',
+  'request.create',
+  'request.view-own',
+  'request.cancel-own',
+  'grant.consume',
+  'token.manage-own',
+];
 
 export interface TokenValidationOptions {
   clientIp?: string;

@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createInMemoryRepositories } from './repositories.mock.js';
 import { createServices } from './services.js';
-import { AccessDeniedError, InvalidGrantError } from './auth.js';
+import { AccessDeniedError, InvalidGrantError, PAWTHY_SCOPES } from './auth.js';
 
 describe('AuthService credential lifecycle', () => {
   test('creates an unpredictable, bounded device flow', async () => {
@@ -22,12 +22,10 @@ describe('AuthService credential lifecycle', () => {
     assert.ok(exchange);
     assert.match(exchange.token, /^paw_/);
     assert.equal(exchange.apiToken.subjectId, 'user-1');
-    assert.deepEqual(exchange.apiToken.scopes, [
-      'project.view',
-      'environment.view',
-      'resource.view',
-      'request.create',
-    ]);
+    assert.deepEqual(exchange.apiToken.scopes, PAWTHY_SCOPES);
+    assert.equal(exchange.apiToken.scopes.includes('project.delete'), false);
+    assert.equal(exchange.apiToken.scopes.includes('request.decide'), false);
+    assert.equal(exchange.apiToken.scopes.includes('totp.recovery.read'), false);
     assert.deepEqual(
       { type: exchange.apiToken.targetType, id: exchange.apiToken.targetId },
       { type: 'ACCOUNT', id: 'user-1' }

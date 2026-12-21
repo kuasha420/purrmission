@@ -1222,6 +1222,10 @@ export class ApprovalService {
       throw new AccessDeniedError('Principal mismatch on approval grant.');
     }
 
+    if (principal.scopes && !principal.scopes.includes('grant.consume')) {
+      throw new AccessDeniedError('Credential lacks grant.consume capability scope.');
+    }
+
     // Revalidate authFamily and audience
     if (options?.requiredAuthFamily && grant.authFamily !== options.requiredAuthFamily) {
       throw new AccessDeniedError('Auth family mismatch on approval grant.');

@@ -15,6 +15,7 @@ import type {
   ApprovalRequest,
   ApprovalGrant,
   ProjectMember,
+  EvaluationResult,
 } from './models.js';
 import type { Repositories } from './repositories.js';
 import type { Prisma } from '@prisma/client';
@@ -401,6 +402,7 @@ export class DomainPortsImpl implements DomainPorts {
 
     const resourceId = env.resourceId;
 
+    let directDecision: EvaluationResult | null = null;
     if (options?.grantId) {
       // Delegated access via grant
       const versions = await resolveTargetVersions(
@@ -453,7 +455,7 @@ export class DomainPortsImpl implements DomainPorts {
         await this.audit.log({
           eventFamily: 'AUTHORIZATION',
           eventType: 'AUTHORIZATION_DECISION',
-          surface: 'DOMAIN',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
           operation: 'secret.value.read',
           outcomeCode: 'DENIED',
           decisionCode: auth.decisionCode,
@@ -472,6 +474,7 @@ export class DomainPortsImpl implements DomainPorts {
         });
         throw new ForbiddenError(auth.safeExplanation);
       }
+      directDecision = auth;
     }
 
     // Persist durable reveal audit before decrypting any secret values (fail-closed)
@@ -483,8 +486,10 @@ export class DomainPortsImpl implements DomainPorts {
       outcomeCode: 'SUCCESS',
       capability: 'secret.value.read',
       decisionCode: 'ALLOW',
-      reasonCode: options?.grantId ? 'GRANT' : 'AUTHENTICATED_SUBJECT',
-      authoritySources: options?.grantId ? ['APPROVAL_GRANT'] : ['AUTHENTICATED_SUBJECT'],
+      reasonCode: options?.grantId ? 'GRANT' : (directDecision?.reasonCode ?? 'OWNER'),
+      authoritySources: options?.grantId
+        ? ['APPROVAL_GRANT']
+        : (directDecision?.authoritySources ?? []),
       targetType: 'RESOURCE',
       targetId: resourceId,
       actorType: principal.type,

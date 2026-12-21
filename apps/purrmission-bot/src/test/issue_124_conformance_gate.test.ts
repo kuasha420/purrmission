@@ -1892,4 +1892,167 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
       }
     });
   });
+
+  describe('8. End-to-end Pawthy device-flow login -> init -> push -> pull -> tokens', () => {
+    it('completes real device-flow login and exercises init, push, pull, grant consumption, and token revocation under least-privilege PAWTHY_SCOPES', async () => {
+      const cliOwner = 'cli-e2e-owner-124';
+      const cliRequester = 'cli-e2e-requester-124';
+
+      const issueCliToken = async (userId: string): Promise<string> => {
+        const startRes = await server.inject({
+          method: 'POST',
+          url: '/api/auth/device/code',
+          remoteAddress: '198.51.100.240',
+        });
+        assert.equal(startRes.statusCode, 200);
+        const { device_code, user_code } = startRes.json();
+        const approved = await services.auth.approveSession(user_code, userId);
+        assert.equal(approved, true);
+        const tokenRes = await server.inject({
+          method: 'POST',
+          url: '/api/auth/token',
+          payload: {
+            device_code,
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+          },
+          remoteAddress: '198.51.100.240',
+        });
+        assert.equal(tokenRes.statusCode, 200);
+        const { access_token } = tokenRes.json();
+        assert.match(access_token, /^paw_/);
+        return access_token;
+      };
+
+      const ownerCliToken = await issueCliToken(cliOwner);
+      const requesterCliToken = await issueCliToken(cliRequester);
+
+      // 1. pawthy init: create project + create environment + list both
+      const projRes = await server.inject({
+        method: 'POST',
+        url: '/api/projects',
+        headers: { authorization: `Bearer ${ownerCliToken}` },
+        payload: { name: 'CLI E2E Project', description: 'Device flow test' },
+      });
+      assert.equal(projRes.statusCode, 201);
+      const proj = projRes.json();
+
+      const envRes = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${proj.id}/environments`,
+        headers: { authorization: `Bearer ${ownerCliToken}` },
+        payload: { name: 'Staging', slug: 'staging' },
+      });
+      assert.equal(envRes.statusCode, 201);
+      const env = envRes.json();
+
+      // 2. pawthy push: write secrets with real device-flow token
+      const pushRes = await server.inject({
+        method: 'PUT',
+        url: `/api/projects/${proj.id}/environments/${env.id}/secrets`,
+        headers: { authorization: `Bearer ${ownerCliToken}` },
+        payload: { secrets: { API_TOKEN: 'e2e-secret-value', MODE: 'strict' } },
+      });
+      assert.equal(pushRes.statusCode, 200);
+
+      // 3. pawthy pull (Owner direct reveal): returns selected keys and logs OWNER attribution
+      const pullRes = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${proj.id}/environments/${env.id}/secrets/reveal`,
+        headers: { authorization: `Bearer ${ownerCliToken}` },
+        payload: { keys: ['API_TOKEN'] },
+      });
+      assert.equal(pullRes.statusCode, 200);
+      assert.deepEqual(pullRes.json().secrets, { API_TOKEN: 'e2e-secret-value' });
+
+      const revealAudits = await prisma.auditLog.findMany({
+        where: { eventType: 'SECRET_REVEAL', resourceId: env.resourceId },
+        orderBy: { createdAt: 'desc' },
+      });
+      assert.ok(revealAudits.length >= 1);
+      assert.equal(revealAudits[0].reasonCode, 'OWNER');
+      assert.equal(revealAudits[0].surface, 'HTTP');
+
+      // 4. Least privilege: device-flow token cannot access admin-only API key minting
+      const adminDenied = await server.inject({
+        method: 'POST',
+        url: `/api/resources/${env.resourceId}/credentials`,
+        headers: { authorization: `Bearer ${ownerCliToken}` },
+        payload: { name: 'should-fail' },
+      });
+      assert.equal(adminDenied.statusCode, 403);
+
+      // 5. Requester device-flow token: denied direct pull, polls own request, consumes grant once
+      const reqDirectPull = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${proj.id}/environments/${env.id}/secrets/reveal`,
+        headers: { authorization: `Bearer ${requesterCliToken}` },
+        payload: { keys: ['API_TOKEN'] },
+      });
+      assert.equal(reqDirectPull.statusCode, 403);
+
+      const reqPrincipal = await services.auth.validateToken(requesterCliToken, {
+        audience: 'cli',
+      });
+      assert.ok(reqPrincipal);
+      const createdReq = await services.approval.createApprovalRequest({
+        resourceId: env.resourceId,
+        principal: reqPrincipal,
+        action: 'secret.value.read',
+        canonicalKeys: ['API_TOKEN'],
+        authFamily: 'PAWTHY_CLI',
+        audience: 'cli',
+        reason: 'E2E CLI pull grant test',
+      });
+      assert.ok(createdReq.success && createdReq.request);
+
+      const approved = await services.approval.recordDecision(
+        createdReq.request.id,
+        'APPROVE',
+        createDiscordPrincipal(cliOwner)
+      );
+      assert.ok(approved.success && approved.grant);
+
+      const pollRes = await server.inject({
+        method: 'GET',
+        url: `/api/requests/${createdReq.request.id}`,
+        headers: { authorization: `Bearer ${requesterCliToken}` },
+      });
+      assert.equal(pollRes.statusCode, 200);
+      assert.equal(pollRes.json().grantId, approved.grant.id);
+
+      const grantPullRes = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${proj.id}/environments/${env.id}/secrets/reveal`,
+        headers: { authorization: `Bearer ${requesterCliToken}` },
+        payload: { keys: ['API_TOKEN'], grantId: approved.grant.id },
+      });
+      assert.equal(grantPullRes.statusCode, 200);
+      assert.deepEqual(grantPullRes.json().secrets, { API_TOKEN: 'e2e-secret-value' });
+
+      // 6. pawthy tokens list & revoke own token, then verify token is immediately rejected
+      const listCreds = await server.inject({
+        method: 'GET',
+        url: '/api/auth/credentials',
+        headers: { authorization: `Bearer ${ownerCliToken}` },
+      });
+      assert.equal(listCreds.statusCode, 200);
+      const creds = listCreds.json();
+      assert.equal(creds.length, 1);
+      assert.equal('digest' in creds[0], false);
+
+      const revokeRes = await server.inject({
+        method: 'DELETE',
+        url: `/api/auth/credentials/${creds[0].id}`,
+        headers: { authorization: `Bearer ${ownerCliToken}` },
+      });
+      assert.equal(revokeRes.statusCode, 204);
+
+      const afterRevoke = await server.inject({
+        method: 'GET',
+        url: '/api/projects',
+        headers: { authorization: `Bearer ${ownerCliToken}` },
+      });
+      assert.equal(afterRevoke.statusCode, 401);
+    });
+  });
 });
