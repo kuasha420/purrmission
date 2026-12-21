@@ -383,12 +383,56 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
       const events = (
         await repos.audit.findByScope({ type: 'RESOURCE', id: env.resourceId })
       ).filter((e) => e.eventType === 'SECRET_REVEAL');
-      assert.equal(events.length, 2);
-      const projections = events.map((e) => (e.payload as { projection?: string })?.projection);
+      assert.equal(events.length, 4);
+      assert.deepEqual(
+        events.map((e) => e.outcomeCode),
+        ['QUEUED', 'SUCCESS', 'QUEUED', 'SUCCESS']
+      );
+      const projections = events
+        .filter((e) => e.outcomeCode === 'SUCCESS')
+        .map((e) => (e.payload as { projection?: string })?.projection);
       assert.ok(projections.includes('SELECTED_KEYS'));
       assert.ok(projections.includes('FULL_BUNDLE'));
       assert.equal(events[0].reasonCode, 'OWNER');
       assert.deepEqual(events[0].authoritySources, ['PROJECT_OWNER']);
+    });
+
+    it('records QUEUED then FAILURE (never SUCCESS) when revealSecrets decryption throws', async () => {
+      const project = await services.ports.createProject(ownerPrincipal, { name: 'Fail Reveal' });
+      const env = await services.ports.createEnvironment(ownerPrincipal, {
+        projectId: project.id,
+        name: 'Prod',
+        slug: 'prod',
+      });
+      assert.ok(env.resourceId);
+      await services.ports.setSecrets(ownerPrincipal, {
+        projectId: project.id,
+        envId: env.id,
+        secrets: { KEY_ONE: 'v1' },
+      });
+
+      const originalFind = repos.resourceFields.findByResourceAndName.bind(repos.resourceFields);
+      repos.resourceFields.findByResourceAndName = async () => {
+        throw new Error('Ciphertext tampered');
+      };
+      try {
+        await assert.rejects(
+          services.ports.revealSecrets(ownerPrincipal, project.id, env.id, {
+            keys: ['KEY_ONE'],
+          }),
+          /Ciphertext tampered/
+        );
+      } finally {
+        repos.resourceFields.findByResourceAndName = originalFind;
+      }
+
+      const events = (
+        await repos.audit.findByScope({ type: 'RESOURCE', id: env.resourceId })
+      ).filter((e) => e.eventType === 'SECRET_REVEAL');
+      assert.deepEqual(
+        events.map((e) => e.outcomeCode),
+        ['QUEUED', 'FAILURE']
+      );
     });
   });
 

@@ -44,7 +44,7 @@ export interface EffectiveGuardianRepositories {
 
 export interface UserGuardianAssignmentRepositories {
   guardians: Pick<GuardianRepository, 'findByUserId'>;
-  projects?: Pick<ProjectRepository, 'findById' | 'findEnvironmentByResourceId'>;
+  projects: Pick<ProjectRepository, 'findById' | 'findEnvironmentByResourceId'>;
 }
 
 /**
@@ -53,11 +53,14 @@ export interface UserGuardianAssignmentRepositories {
  * Resources fail closed unless the assignee is the canonical Project Owner.
  */
 export async function isValidGuardianAssignment(
-  repositories: Pick<UserGuardianAssignmentRepositories, 'projects'>,
+  repositories: Partial<Pick<UserGuardianAssignmentRepositories, 'projects'>>,
   assignment: Guardian
 ): Promise<boolean> {
-  if (assignment.role !== 'OWNER' || !repositories.projects) {
+  if (assignment.role !== 'OWNER') {
     return true;
+  }
+  if (!repositories.projects) {
+    return false;
   }
   const linkedEnv = await repositories.projects.findEnvironmentByResourceId(assignment.resourceId);
   if (!linkedEnv) {

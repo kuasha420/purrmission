@@ -426,6 +426,25 @@ describe('ApprovalService', () => {
       assert.ok(decRes.success && decRes.grant);
       const grant = decRes.grant;
 
+      const unscopedTokenRequester = {
+        type: 'PAWTHY_TOKEN' as const,
+        id: 'cred-1',
+        subjectId: 'req-grant',
+        authKind: 'PAWTHY' as const,
+        audience: 'cli',
+      };
+
+      await assert.rejects(
+        svcs.approval.consumeGrant(
+          grant.id,
+          unscopedTokenRequester,
+          'secret.value.read',
+          grant.targetVersion,
+          grant.policyVersion
+        ),
+        /grant\.consume/i
+      );
+
       await assert.rejects(
         svcs.approval.consumeGrant(
           grant.id,
@@ -445,6 +464,31 @@ describe('ApprovalService', () => {
         grant.policyVersion
       );
       assert.strictEqual(consumed.id, grant.id);
+    });
+
+    it('records QUEUED and FAILURE (never SUCCESS) when revealField decryption fails', async () => {
+      const repos = createInMemoryRepositories();
+      const svcs = createServices({ repositories: repos });
+      const owner = createDiscordPrincipal('owner-fail-reveal');
+      const { resource } = await svcs.resource.createResource('Fail Reveal Res', owner);
+      await svcs.resource.createField(resource.id, 'BROKEN', 'val', owner);
+
+      repos.resourceFields.findByResourceAndName = async () => {
+        throw new Error('Decryption auth tag mismatch');
+      };
+
+      await assert.rejects(
+        svcs.resource.revealField(resource.id, 'BROKEN', owner),
+        /Decryption auth tag mismatch/
+      );
+
+      const revealEvents = (
+        await repos.audit.findByScope({ type: 'RESOURCE', id: resource.id })
+      ).filter((e) => e.eventType === 'SECRET_REVEAL');
+      assert.deepStrictEqual(
+        revealEvents.map((e) => e.outcomeCode),
+        ['QUEUED', 'FAILURE']
+      );
     });
   });
 });

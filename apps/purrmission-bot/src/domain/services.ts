@@ -1222,7 +1222,11 @@ export class ApprovalService {
       throw new AccessDeniedError('Principal mismatch on approval grant.');
     }
 
-    if (principal.scopes && !principal.scopes.includes('grant.consume')) {
+    if (principal.scopes) {
+      if (!principal.scopes.includes('grant.consume')) {
+        throw new AccessDeniedError('Credential lacks grant.consume capability scope.');
+      }
+    } else if (principal.type !== 'DISCORD_USER') {
       throw new AccessDeniedError('Credential lacks grant.consume capability scope.');
     }
 
@@ -3132,17 +3136,16 @@ export class ResourceService {
       return null;
     }
 
-    await this.audit.log({
-      eventFamily: 'SECRET_LIFECYCLE',
-      eventType: 'SECRET_REVEAL',
-      surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+    const revealAuditBase = {
+      eventFamily: 'SECRET_LIFECYCLE' as const,
+      eventType: 'SECRET_REVEAL' as const,
+      surface: correlationStorage.getStore()?.surface ?? ('DOMAIN' as const),
       operation: 'secret.value.reveal',
-      outcomeCode: 'SUCCESS',
-      capability: 'secret.value.read',
-      decisionCode: 'ALLOW',
-      reasonCode: consumedGrantId ? 'GRANT' : decision.reasonCode,
-      authoritySources: consumedGrantId ? ['APPROVAL_GRANT'] : decision.authoritySources,
-      targetType: 'SECRET',
+      capability: 'secret.value.read' as const,
+      decisionCode: 'ALLOW' as const,
+      reasonCode: consumedGrantId ? ('GRANT' as const) : decision.reasonCode,
+      authoritySources: consumedGrantId ? (['APPROVAL_GRANT'] as const) : decision.authoritySources,
+      targetType: 'SECRET' as const,
       targetId: `${resourceId}:${name}`,
       actorType: principal.type,
       principalId: principal.id,
@@ -3151,8 +3154,41 @@ export class ResourceService {
       resourceId,
       grantId: consumedGrantId,
       payload: { fieldName: name },
+    };
+
+    // Persist fail-closed authorized-reveal intent before decrypting the field value
+    await this.audit.log({
+      ...revealAuditBase,
+      authoritySources: [...revealAuditBase.authoritySources],
+      outcomeCode: 'QUEUED',
     });
-    return this.deps.repositories.resourceFields.findByResourceAndName(resourceId, name);
+
+    let field: ResourceField | null;
+    try {
+      field = await this.deps.repositories.resourceFields.findByResourceAndName(resourceId, name);
+    } catch (err) {
+      try {
+        await this.audit.log({
+          ...revealAuditBase,
+          authoritySources: [...revealAuditBase.authoritySources],
+          outcomeCode: 'FAILURE',
+        });
+      } catch (auditErr) {
+        logger.error('Failed to record SECRET_REVEAL failure outcome', {
+          resourceId,
+          fieldName: name,
+          error: auditErr instanceof Error ? auditErr.message : String(auditErr),
+        });
+      }
+      throw err;
+    }
+
+    await this.audit.log({
+      ...revealAuditBase,
+      authoritySources: [...revealAuditBase.authoritySources],
+      outcomeCode: field ? 'SUCCESS' : 'NOOP',
+    });
+    return field;
   }
 
   async getFieldMetadata(resourceId: string, name: string): Promise<ResourceFieldMetadata | null> {

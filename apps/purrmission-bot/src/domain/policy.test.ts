@@ -909,7 +909,8 @@ describe('Guardian recipient resolution invariants', () => {
     assert.equal(await isValidGuardianAssignment(repositories, explicitGuardian), true);
     assert.equal(await isValidGuardianAssignment(repositories, staleOwnerMirror), false);
     assert.equal(await isValidGuardianAssignment(repositories, orphanedLinkedOwnerRow), false);
-    assert.equal(await isValidGuardianAssignment({}, staleOwnerMirror), true);
+    assert.equal(await isValidGuardianAssignment({}, staleOwnerMirror), false);
+    assert.equal(await isValidGuardianAssignment({}, explicitGuardian), true);
 
     const ownerAssignments = await getValidGuardianAssignmentsForUser(repositories, OWNER_ID);
     assert.deepEqual(ownerAssignments.map((g) => g.resourceId).sort(), [

@@ -28,6 +28,7 @@ import { AccessDeniedError } from './auth.js';
 import { resolveTargetVersions } from './target_versions.js';
 import { encryptValue } from '../infra/crypto.js';
 import { correlationStorage } from '../logging/correlationContext.js';
+import { logger } from '../logging/logger.js';
 
 export class DomainPortsImpl implements DomainPorts {
   constructor(
@@ -477,20 +478,20 @@ export class DomainPortsImpl implements DomainPorts {
       directDecision = auth;
     }
 
-    // Persist durable reveal audit before decrypting any secret values (fail-closed)
-    await this.audit.log({
-      eventFamily: 'SECRET_LIFECYCLE',
-      eventType: 'SECRET_REVEAL',
-      surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+    const revealAuditBase = {
+      eventFamily: 'SECRET_LIFECYCLE' as const,
+      eventType: 'SECRET_REVEAL' as const,
+      surface: correlationStorage.getStore()?.surface ?? ('DOMAIN' as const),
       operation: 'secret.value.read',
-      outcomeCode: 'SUCCESS',
-      capability: 'secret.value.read',
-      decisionCode: 'ALLOW',
-      reasonCode: options?.grantId ? 'GRANT' : (directDecision?.reasonCode ?? 'OWNER'),
+      capability: 'secret.value.read' as const,
+      decisionCode: 'ALLOW' as const,
+      reasonCode: options?.grantId
+        ? ('GRANT' as const)
+        : (directDecision?.reasonCode ?? ('OWNER' as const)),
       authoritySources: options?.grantId
-        ? ['APPROVAL_GRANT']
+        ? (['APPROVAL_GRANT'] as const)
         : (directDecision?.authoritySources ?? []),
-      targetType: 'RESOURCE',
+      targetType: 'RESOURCE' as const,
       targetId: resourceId,
       actorType: principal.type,
       principalId: principal.id,
@@ -503,30 +504,64 @@ export class DomainPortsImpl implements DomainPorts {
       payload: {
         projection: options?.keys && options.keys.length > 0 ? 'SELECTED_KEYS' : 'FULL_BUNDLE',
       },
+    };
+
+    // Persist fail-closed authorized-reveal intent before decrypting any secret values
+    await this.audit.log({
+      ...revealAuditBase,
+      authoritySources: [...revealAuditBase.authoritySources],
+      outcomeCode: 'QUEUED',
     });
 
     // Exact key selection before decryption
     const result: Record<string, string> = {};
-    if (options?.keys && options.keys.length > 0) {
-      for (const key of options.keys) {
-        const field = await this.repositories.resourceFields.findByResourceAndName(resourceId, key);
-        if (field) {
-          result[key] = field.value;
+    try {
+      if (options?.keys && options.keys.length > 0) {
+        for (const key of options.keys) {
+          const field = await this.repositories.resourceFields.findByResourceAndName(
+            resourceId,
+            key
+          );
+          if (field) {
+            result[key] = field.value;
+          }
+        }
+      } else {
+        const fieldMetas =
+          await this.repositories.resourceFields.findMetadataByResourceId(resourceId);
+        for (const meta of fieldMetas) {
+          const field = await this.repositories.resourceFields.findByResourceAndName(
+            resourceId,
+            meta.name
+          );
+          if (field) {
+            result[meta.name] = field.value;
+          }
         }
       }
-    } else {
-      const fieldMetas =
-        await this.repositories.resourceFields.findMetadataByResourceId(resourceId);
-      for (const meta of fieldMetas) {
-        const field = await this.repositories.resourceFields.findByResourceAndName(
+    } catch (err) {
+      try {
+        await this.audit.log({
+          ...revealAuditBase,
+          authoritySources: [...revealAuditBase.authoritySources],
+          outcomeCode: 'FAILURE',
+        });
+      } catch (auditErr) {
+        logger.error('Failed to record SECRET_REVEAL failure outcome', {
+          projectId,
           resourceId,
-          meta.name
-        );
-        if (field) {
-          result[meta.name] = field.value;
-        }
+          correlationId,
+          error: auditErr instanceof Error ? auditErr.message : String(auditErr),
+        });
       }
+      throw err;
     }
+
+    await this.audit.log({
+      ...revealAuditBase,
+      authoritySources: [...revealAuditBase.authoritySources],
+      outcomeCode: 'SUCCESS',
+    });
 
     return result;
   }

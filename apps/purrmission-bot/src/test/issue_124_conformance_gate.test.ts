@@ -1945,6 +1945,22 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
       assert.equal(envRes.statusCode, 201);
       const env = envRes.json();
 
+      const listProjectsRes = await server.inject({
+        method: 'GET',
+        url: '/api/projects',
+        headers: { authorization: `Bearer ${ownerCliToken}` },
+      });
+      assert.equal(listProjectsRes.statusCode, 200);
+      assert.ok(listProjectsRes.json().some((p: { id: string }) => p.id === proj.id));
+
+      const listEnvsRes = await server.inject({
+        method: 'GET',
+        url: `/api/projects/${proj.id}/environments`,
+        headers: { authorization: `Bearer ${ownerCliToken}` },
+      });
+      assert.equal(listEnvsRes.statusCode, 200);
+      assert.ok(listEnvsRes.json().some((e: { id: string }) => e.id === env.id));
+
       // 2. pawthy push: write secrets with real device-flow token
       const pushRes = await server.inject({
         method: 'PUT',
@@ -1966,9 +1982,13 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
 
       const revealAudits = await prisma.auditLog.findMany({
         where: { eventType: 'SECRET_REVEAL', resourceId: env.resourceId },
-        orderBy: { createdAt: 'desc' },
+        orderBy: { createdAt: 'asc' },
       });
-      assert.ok(revealAudits.length >= 1);
+      assert.equal(revealAudits.length, 2);
+      assert.deepEqual(
+        revealAudits.map((e) => e.outcomeCode),
+        ['QUEUED', 'SUCCESS']
+      );
       assert.equal(revealAudits[0].reasonCode, 'OWNER');
       assert.equal(revealAudits[0].surface, 'HTTP');
 
