@@ -14,14 +14,13 @@ import type {
   TOTPAccount,
 } from './models.js';
 import {
-  checkAccessPolicy,
   getEffectiveGuardians,
-  getGuardedResourcesForUser,
+  getValidGuardianAssignmentsForUser,
   hasCapability,
-  isEffectiveGuardian,
-  isEffectiveOwner,
+  isValidGuardianAssignment,
   type CapabilityRepositories,
   type EffectiveGuardianRepositories,
+  type UserGuardianAssignmentRepositories,
 } from './policy.js';
 import { createDiscordPrincipal } from './principal.js';
 
@@ -66,12 +65,6 @@ const resource: Resource = {
   version: 'resource-v1',
   totpLinkVersion: 'link-v1',
   createdAt: new Date('2026-01-01T00:00:00Z'),
-};
-
-const standaloneResource: Resource = {
-  ...resource,
-  id: STANDALONE_RESOURCE_ID,
-  name: 'Standalone Resource',
 };
 
 const explicitGuardian: Guardian = {
@@ -264,7 +257,6 @@ function capabilityRepositories(options?: {
 }
 
 function effectiveGuardianRepositories(): EffectiveGuardianRepositories {
-  const resources = [resource, standaloneResource];
   return {
     guardians: {
       async findByResourceId(resourceId) {
@@ -274,20 +266,6 @@ function effectiveGuardianRepositories(): EffectiveGuardianRepositories {
         if (resourceId === STANDALONE_RESOURCE_ID) return [standaloneOwner];
         return [];
       },
-      async findByResourceAndUser(resourceId, userId) {
-        const guardians =
-          resourceId === RESOURCE_ID
-            ? [explicitGuardian, mixedGuardian, staleOwnerMirror]
-            : resourceId === STANDALONE_RESOURCE_ID
-              ? [standaloneOwner]
-              : [];
-        return guardians.find((guardian) => guardian.discordUserId === userId) ?? null;
-      },
-      async findByUserId(userId) {
-        return [explicitGuardian, mixedGuardian, staleOwnerMirror, standaloneOwner].filter(
-          (guardian) => guardian.discordUserId === userId
-        );
-      },
     },
     projects: {
       async findById(projectId) {
@@ -295,21 +273,6 @@ function effectiveGuardianRepositories(): EffectiveGuardianRepositories {
       },
       async findEnvironmentByResourceId(resourceId) {
         return resourceId === RESOURCE_ID ? environment : null;
-      },
-      async listProjectsByOwner(userId) {
-        return userId === OWNER_ID ? [project] : [];
-      },
-      async listEnvironments(projectId) {
-        return projectId === PROJECT_ID ? [environment] : [];
-      },
-    },
-    resources: {
-      async findManyByIds(ids, query) {
-        return resources.filter(
-          (item) =>
-            ids.includes(item.id) &&
-            (!query || item.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
-        );
       },
     },
   };
@@ -870,17 +833,7 @@ describe('Principal and exact-object capability policy', () => {
   });
 });
 
-describe('Legacy RBAC compatibility helpers fail closed', () => {
-  it('allows only OWNER direct access and ignores approved requests', async () => {
-    const ownerResult = await checkAccessPolicy(resource, [standaloneOwner], OWNER_ID);
-    assert.equal(ownerResult.allowed, true);
-
-    const guardianResult = await checkAccessPolicy(resource, [explicitGuardian], GUARDIAN_ID);
-    assert.equal(guardianResult.allowed, false);
-    assert.equal(guardianResult.requiresApproval, true);
-    assert.match(guardianResult.reason ?? '', /immutable grant/i);
-  });
-
+describe('Guardian recipient resolution invariants', () => {
   it('does not synthesize Writers and ignores stale linked OWNER rows', async () => {
     const repositories = effectiveGuardianRepositories();
     const guardians = await getEffectiveGuardians(repositories, RESOURCE_ID);
@@ -890,41 +843,91 @@ describe('Legacy RBAC compatibility helpers fail closed', () => {
       [MIXED_ID, 'GUARDIAN'],
       [OWNER_ID, 'OWNER'],
     ]);
-    assert.equal(await isEffectiveGuardian(repositories, RESOURCE_ID, WRITER_ID), false);
-    assert.equal(await isEffectiveGuardian(repositories, RESOURCE_ID, GUARDIAN_ID), true);
     assert.equal(
-      await isEffectiveGuardian(repositories, RESOURCE_ID, staleOwnerMirror.discordUserId),
+      guardians.some((guardian) => guardian.discordUserId === WRITER_ID),
+      false
+    );
+    assert.equal(
+      guardians.some((guardian) => guardian.discordUserId === staleOwnerMirror.discordUserId),
       false
     );
   });
 
-  it('uses Project.ownerId as canonical linked ownership and explicit OWNER for standalone Resources', async () => {
+  it('retains explicit OWNER for standalone Resources', async () => {
     const repositories = effectiveGuardianRepositories();
-
-    assert.equal(await isEffectiveOwner(repositories, RESOURCE_ID, OWNER_ID), true);
-    assert.equal(
-      await isEffectiveOwner(repositories, RESOURCE_ID, staleOwnerMirror.discordUserId),
-      false
+    const standalone = await getEffectiveGuardians(repositories, STANDALONE_RESOURCE_ID);
+    assert.deepEqual(
+      standalone.map((guardian) => [guardian.discordUserId, guardian.role]),
+      [[OWNER_ID, 'OWNER']]
     );
-    assert.equal(await isEffectiveOwner(repositories, STANDALONE_RESOURCE_ID, OWNER_ID), true);
   });
 
-  it('discovers guarded Resources for explicit Guardians and Owners, never Writers by membership', async () => {
-    const repositories = effectiveGuardianRepositories();
+  it('validates user guardian assignments against canonical linked project ownership', async () => {
+    const linkedOwnerRow: Guardian = {
+      id: 'linked-owner',
+      resourceId: RESOURCE_ID,
+      discordUserId: OWNER_ID,
+      role: 'OWNER',
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+    };
+    const orphanedLinkedOwnerRow: Guardian = {
+      id: 'orphaned-linked-owner',
+      resourceId: 'orphaned-resource',
+      discordUserId: OWNER_ID,
+      role: 'OWNER',
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+    };
+    const allAssignments = [
+      linkedOwnerRow,
+      standaloneOwner,
+      explicitGuardian,
+      staleOwnerMirror,
+      orphanedLinkedOwnerRow,
+    ];
+    const repositories: UserGuardianAssignmentRepositories = {
+      guardians: {
+        async findByUserId(userId) {
+          return allAssignments.filter((g) => g.discordUserId === userId);
+        },
+      },
+      projects: {
+        async findById(projectId) {
+          return projectId === PROJECT_ID ? project : null;
+        },
+        async findEnvironmentByResourceId(resourceId) {
+          if (resourceId === RESOURCE_ID) return environment;
+          if (resourceId === 'orphaned-resource') {
+            return { ...environment, id: 'orphaned-env', projectId: 'missing-project', resourceId };
+          }
+          return null;
+        },
+      },
+    };
 
-    const ownerResources = await getGuardedResourcesForUser(repositories, OWNER_ID);
-    assert.deepEqual(
-      ownerResources.map((item) => item.id).sort(),
-      [RESOURCE_ID, STANDALONE_RESOURCE_ID].sort()
+    assert.equal(await isValidGuardianAssignment(repositories, linkedOwnerRow), true);
+    assert.equal(await isValidGuardianAssignment(repositories, standaloneOwner), true);
+    assert.equal(await isValidGuardianAssignment(repositories, explicitGuardian), true);
+    assert.equal(await isValidGuardianAssignment(repositories, staleOwnerMirror), false);
+    assert.equal(await isValidGuardianAssignment(repositories, orphanedLinkedOwnerRow), false);
+    assert.equal(await isValidGuardianAssignment({}, staleOwnerMirror), false);
+    assert.equal(await isValidGuardianAssignment({}, explicitGuardian), true);
+
+    const ownerAssignments = await getValidGuardianAssignmentsForUser(repositories, OWNER_ID);
+    assert.deepEqual(ownerAssignments.map((g) => g.resourceId).sort(), [
+      RESOURCE_ID,
+      STANDALONE_RESOURCE_ID,
+    ]);
+
+    const staleAssignments = await getValidGuardianAssignmentsForUser(
+      repositories,
+      staleOwnerMirror.discordUserId
     );
+    assert.deepEqual(staleAssignments, []);
 
-    const guardianResources = await getGuardedResourcesForUser(repositories, GUARDIAN_ID);
+    const guardianAssignments = await getValidGuardianAssignmentsForUser(repositories, GUARDIAN_ID);
     assert.deepEqual(
-      guardianResources.map((item) => item.id),
+      guardianAssignments.map((g) => g.resourceId),
       [RESOURCE_ID]
     );
-
-    const writerResources = await getGuardedResourcesForUser(repositories, WRITER_ID);
-    assert.deepEqual(writerResources, []);
   });
 });

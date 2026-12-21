@@ -355,6 +355,85 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
         (err) => err instanceof ForbiddenError
       );
     });
+
+    it('records SELECTED_KEYS vs FULL_BUNDLE projection in SECRET_REVEAL audit on revealSecrets', async () => {
+      const project = await services.ports.createProject(ownerPrincipal, { name: 'Reveal App' });
+      const env = await services.ports.createEnvironment(ownerPrincipal, {
+        projectId: project.id,
+        name: 'Prod',
+        slug: 'prod',
+      });
+      assert.ok(env.resourceId);
+      await services.ports.setSecrets(ownerPrincipal, {
+        projectId: project.id,
+        envId: env.id,
+        secrets: { KEY_ONE: 'v1', KEY_TWO: 'v2' },
+      });
+
+      const selected = await services.ports.revealSecrets(ownerPrincipal, project.id, env.id, {
+        keys: ['KEY_ONE'],
+      });
+      assert.deepEqual(selected, { KEY_ONE: 'v1' });
+
+      const full = await services.ports.revealSecrets(ownerPrincipal, project.id, env.id, {
+        keys: [],
+      });
+      assert.deepEqual(full, { KEY_ONE: 'v1', KEY_TWO: 'v2' });
+
+      const events = (
+        await repos.audit.findByScope({ type: 'RESOURCE', id: env.resourceId })
+      ).filter((e) => e.eventType === 'SECRET_REVEAL');
+      assert.equal(events.length, 4);
+      assert.deepEqual(
+        events.map((e) => e.outcomeCode),
+        ['QUEUED', 'SUCCESS', 'QUEUED', 'SUCCESS']
+      );
+      const projections = events
+        .filter((e) => e.outcomeCode === 'SUCCESS')
+        .map((e) => (e.payload as { projection?: string })?.projection);
+      assert.ok(projections.includes('SELECTED_KEYS'));
+      assert.ok(projections.includes('FULL_BUNDLE'));
+      assert.equal(events[0].reasonCode, 'OWNER');
+      assert.deepEqual(events[0].authoritySources, ['PROJECT_OWNER']);
+    });
+
+    it('records QUEUED then FAILURE (never SUCCESS) when revealSecrets decryption throws', async () => {
+      const project = await services.ports.createProject(ownerPrincipal, { name: 'Fail Reveal' });
+      const env = await services.ports.createEnvironment(ownerPrincipal, {
+        projectId: project.id,
+        name: 'Prod',
+        slug: 'prod',
+      });
+      assert.ok(env.resourceId);
+      await services.ports.setSecrets(ownerPrincipal, {
+        projectId: project.id,
+        envId: env.id,
+        secrets: { KEY_ONE: 'v1' },
+      });
+
+      const originalFind = repos.resourceFields.findByResourceAndName.bind(repos.resourceFields);
+      repos.resourceFields.findByResourceAndName = async () => {
+        throw new Error('Ciphertext tampered');
+      };
+      try {
+        await assert.rejects(
+          services.ports.revealSecrets(ownerPrincipal, project.id, env.id, {
+            keys: ['KEY_ONE'],
+          }),
+          /Ciphertext tampered/
+        );
+      } finally {
+        repos.resourceFields.findByResourceAndName = originalFind;
+      }
+
+      const events = (
+        await repos.audit.findByScope({ type: 'RESOURCE', id: env.resourceId })
+      ).filter((e) => e.eventType === 'SECRET_REVEAL');
+      assert.deepEqual(
+        events.map((e) => e.outcomeCode),
+        ['QUEUED', 'FAILURE']
+      );
+    });
   });
 
   describe('Callback Destination Lifecycle', () => {

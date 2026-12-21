@@ -15,6 +15,7 @@ import type {
   ApprovalRequest,
   ApprovalGrant,
   ProjectMember,
+  EvaluationResult,
 } from './models.js';
 import type { Repositories } from './repositories.js';
 import type { Prisma } from '@prisma/client';
@@ -26,6 +27,8 @@ import { AuditService, sanitizeUrlForAudit } from './audit.js';
 import { AccessDeniedError } from './auth.js';
 import { resolveTargetVersions } from './target_versions.js';
 import { encryptValue } from '../infra/crypto.js';
+import { correlationStorage } from '../logging/correlationContext.js';
+import { logger } from '../logging/logger.js';
 
 export class DomainPortsImpl implements DomainPorts {
   constructor(
@@ -400,6 +403,7 @@ export class DomainPortsImpl implements DomainPorts {
 
     const resourceId = env.resourceId;
 
+    let directDecision: EvaluationResult | null = null;
     if (options?.grantId) {
       // Delegated access via grant
       const versions = await resolveTargetVersions(
@@ -452,7 +456,7 @@ export class DomainPortsImpl implements DomainPorts {
         await this.audit.log({
           eventFamily: 'AUTHORIZATION',
           eventType: 'AUTHORIZATION_DECISION',
-          surface: 'DOMAIN',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
           operation: 'secret.value.read',
           outcomeCode: 'DENIED',
           decisionCode: auth.decisionCode,
@@ -471,42 +475,23 @@ export class DomainPortsImpl implements DomainPorts {
         });
         throw new ForbiddenError(auth.safeExplanation);
       }
+      directDecision = auth;
     }
 
-    // Exact key selection before decryption
-    const result: Record<string, string> = {};
-    if (options?.keys && options.keys.length > 0) {
-      for (const key of options.keys) {
-        const field = await this.repositories.resourceFields.findByResourceAndName(resourceId, key);
-        if (field) {
-          result[key] = field.value;
-        }
-      }
-    } else {
-      const fieldMetas =
-        await this.repositories.resourceFields.findMetadataByResourceId(resourceId);
-      for (const meta of fieldMetas) {
-        const field = await this.repositories.resourceFields.findByResourceAndName(
-          resourceId,
-          meta.name
-        );
-        if (field) {
-          result[meta.name] = field.value;
-        }
-      }
-    }
-
-    await this.audit.log({
-      eventFamily: 'AUTHORIZATION',
-      eventType: 'AUTHORIZATION_DECISION',
-      surface: 'DOMAIN',
+    const revealAuditBase = {
+      eventFamily: 'SECRET_LIFECYCLE' as const,
+      eventType: 'SECRET_REVEAL' as const,
+      surface: correlationStorage.getStore()?.surface ?? ('DOMAIN' as const),
       operation: 'secret.value.read',
-      outcomeCode: 'SUCCESS',
-      capability: 'secret.value.read',
-      decisionCode: 'ALLOW',
-      reasonCode: options?.grantId ? 'GRANT' : 'AUTHENTICATED_SUBJECT',
-      authoritySources: options?.grantId ? ['APPROVAL_GRANT'] : ['AUTHENTICATED_SUBJECT'],
-      targetType: 'RESOURCE',
+      capability: 'secret.value.read' as const,
+      decisionCode: 'ALLOW' as const,
+      reasonCode: options?.grantId
+        ? ('GRANT' as const)
+        : (directDecision?.reasonCode ?? ('OWNER' as const)),
+      authoritySources: options?.grantId
+        ? (['APPROVAL_GRANT'] as const)
+        : (directDecision?.authoritySources ?? []),
+      targetType: 'RESOURCE' as const,
       targetId: resourceId,
       actorType: principal.type,
       principalId: principal.id,
@@ -514,7 +499,68 @@ export class DomainPortsImpl implements DomainPorts {
       authKind: principal.authKind,
       projectId,
       resourceId,
+      grantId: options?.grantId ?? null,
       correlationId,
+      payload: {
+        projection: options?.keys && options.keys.length > 0 ? 'SELECTED_KEYS' : 'FULL_BUNDLE',
+      },
+    };
+
+    // Persist fail-closed authorized-reveal intent before decrypting any secret values
+    await this.audit.log({
+      ...revealAuditBase,
+      authoritySources: [...revealAuditBase.authoritySources],
+      outcomeCode: 'QUEUED',
+    });
+
+    // Exact key selection before decryption
+    const result: Record<string, string> = {};
+    try {
+      if (options?.keys && options.keys.length > 0) {
+        for (const key of options.keys) {
+          const field = await this.repositories.resourceFields.findByResourceAndName(
+            resourceId,
+            key
+          );
+          if (field) {
+            result[key] = field.value;
+          }
+        }
+      } else {
+        const fieldMetas =
+          await this.repositories.resourceFields.findMetadataByResourceId(resourceId);
+        for (const meta of fieldMetas) {
+          const field = await this.repositories.resourceFields.findByResourceAndName(
+            resourceId,
+            meta.name
+          );
+          if (field) {
+            result[meta.name] = field.value;
+          }
+        }
+      }
+    } catch (err) {
+      try {
+        await this.audit.log({
+          ...revealAuditBase,
+          authoritySources: [...revealAuditBase.authoritySources],
+          outcomeCode: 'FAILURE',
+        });
+      } catch (auditErr) {
+        logger.error('Failed to record SECRET_REVEAL failure outcome', {
+          projectId,
+          resourceId,
+          correlationId,
+          error: auditErr instanceof Error ? auditErr.message : String(auditErr),
+        });
+      }
+      throw err;
+    }
+
+    await this.audit.log({
+      ...revealAuditBase,
+      authoritySources: [...revealAuditBase.authoritySources],
+      outcomeCode: 'SUCCESS',
     });
 
     return result;
@@ -872,7 +918,11 @@ export class DomainPortsImpl implements DomainPorts {
     const request = await this.approvalService.getApprovalRequest(requestId);
     if (!request) return null;
 
-    if (request.requesterId === principal.subjectId) {
+    const ownAuth = await hasCapability(this.repositories, principal, 'request.view-own', {
+      requestId,
+      resourceId: request.resourceId,
+    });
+    if (ownAuth.allowed) {
       return request;
     }
 
@@ -884,21 +934,11 @@ export class DomainPortsImpl implements DomainPorts {
       return request;
     }
 
-    const env = await this.repositories.projects.findEnvironmentByResourceId(request.resourceId);
-    if (env) {
-      const projectAuth = await hasCapability(this.repositories, principal, 'project.view', {
-        projectId: env.projectId,
-      });
-      if (projectAuth.allowed) {
-        return request;
-      }
-    }
-
     const explanation = queueAuth.safeExplanation ?? 'Permission denied';
     await this.audit.log({
       eventFamily: 'AUTHORIZATION',
       eventType: 'AUTHORIZATION_DECISION',
-      surface: 'DOMAIN',
+      surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
       operation: 'request.view',
       outcomeCode: 'DENIED',
       decisionCode: queueAuth.decisionCode,

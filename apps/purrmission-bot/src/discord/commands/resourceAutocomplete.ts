@@ -1,5 +1,6 @@
 import type { AutocompleteInteraction } from 'discord.js';
 import type { CommandContext } from './context.js';
+import { getValidGuardianAssignmentsForUser } from '../../domain/policy.js';
 
 const MAX_AUTOCOMPLETE_RESULTS = 25;
 
@@ -16,13 +17,14 @@ export async function handleResourceIdAutocomplete(
   const query = String(focusedOption.value).trim().toLowerCase();
   const userId = interaction.user.id;
 
-  const assignments = await context.repositories.guardians.findByUserId(userId);
-  if (assignments.length === 0) {
+  const validAssignments = await getValidGuardianAssignmentsForUser(context.repositories, userId);
+
+  if (validAssignments.length === 0) {
     await interaction.respond([]);
     return true;
   }
 
-  const resourceIds = [...new Set(assignments.map((a) => a.resourceId))];
+  const resourceIds = [...new Set(validAssignments.map((a) => a.resourceId))];
   const resources = await context.repositories.resources.findMetadataManyByIds(resourceIds);
 
   const filteredResources = query

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { AuthRepository, CredentialRepository } from './repositories.js';
-import { Credential, CredentialType, Principal } from './models.js';
+import { Capability, Credential, CredentialType, Principal } from './models.js';
 import { logger } from '../logging/logger.js';
 import { computeAllKeyedDigestCandidates, computeKeyedDigestRecord, KeyManager } from './crypto.js';
 import { rateLimiter } from '../infra/rateLimit.js';
@@ -46,7 +46,21 @@ export class SlowDownError extends Error {
 const DEFAULT_TOKEN_EXPIRY_DAYS = 90;
 const MAX_APPROVAL_ATTEMPTS = 8;
 const MAX_POLL_ATTEMPTS = 120;
-const PAWTHY_SCOPES = ['project.view', 'environment.view', 'resource.view', 'request.create'];
+export const PAWTHY_SCOPES: readonly Capability[] = Object.freeze([
+  'project.create',
+  'project.view',
+  'environment.create',
+  'environment.view',
+  'resource.view',
+  'secret.metadata.read',
+  'secret.value.read',
+  'secret.write',
+  'request.create',
+  'request.view-own',
+  'request.cancel-own',
+  'grant.consume',
+  'token.manage-own',
+] as const);
 
 export interface TokenValidationOptions {
   clientIp?: string;
@@ -297,7 +311,7 @@ export class AuthService {
           digest: digestRecord.digest,
           digestKeyId: digestRecord.keyId,
           prefix: tokenString.substring(0, 12),
-          scopes: PAWTHY_SCOPES,
+          scopes: [...PAWTHY_SCOPES],
           audience: 'cli',
           targetType: 'ACCOUNT',
           targetId: session.userId,

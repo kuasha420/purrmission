@@ -1,6 +1,12 @@
 import { describe, it, beforeEach, mock } from 'node:test';
 import assert from 'node:assert';
-import { ResourceService, ApprovalService, type ServiceDependencies } from './services.js';
+import {
+  ResourceService,
+  ApprovalService,
+  createServices,
+  type ServiceDependencies,
+} from './services.js';
+import { createInMemoryRepositories } from './repositories.mock.js';
 import {
   type GuardianRepository,
   type ResourceRepository,
@@ -325,6 +331,164 @@ describe('ApprovalService', () => {
       await assert.rejects(async () => {
         await svc.recordDecision('req-1', 'APPROVE', createDiscordPrincipal('guardian-1'));
       }, /Audit service unavailable/);
+    });
+  });
+
+  describe('createTOTPDelegationConsent custody authority', () => {
+    it('allows personal custody owner to issue delegation consent and rejects non-owners', async () => {
+      const repos = createInMemoryRepositories();
+      const svcs = createServices({ repositories: repos });
+      const resOwner = createDiscordPrincipal('res-owner');
+      const totpOwner = createDiscordPrincipal('totp-owner');
+
+      const { resource } = await svcs.resource.createResource('Custody Res', resOwner);
+      const account = await svcs.resource.createTOTPAccount(
+        {
+          ownerDiscordUserId: 'totp-owner',
+          accountName: 'Custody OTP',
+          secret: 'JBSWY3DPEHPK3PXP',
+        },
+        totpOwner
+      );
+      const linkConsent = await svcs.resource.createTOTPLinkConsent(
+        account.id,
+        resource.id,
+        totpOwner,
+        'res-owner',
+        {
+          allowDelegation: true,
+          allowedOperations: ['totp.code.read'],
+          allowedAuthFamilies: ['DISCORD'],
+          allowedAudiences: ['purrmission-bot'],
+          maxGrantTtlSeconds: 300,
+        }
+      );
+      await svcs.resource.linkTOTPAccount(resource.id, account.id, resOwner, linkConsent.id);
+
+      await assert.rejects(
+        svcs.resource.createTOTPDelegationConsent(
+          {
+            resourceId: resource.id,
+            requesterId: 'requester-1',
+            operation: 'totp.code.read',
+            authFamily: 'DISCORD',
+            audience: 'purrmission-bot',
+          },
+          resOwner
+        ),
+        /Only the personal owner/i
+      );
+
+      const delegation = await svcs.resource.createTOTPDelegationConsent(
+        {
+          resourceId: resource.id,
+          requesterId: 'requester-1',
+          operation: 'totp.code.read',
+          authFamily: 'DISCORD',
+          audience: 'purrmission-bot',
+        },
+        totpOwner
+      );
+      assert.strictEqual(delegation.ownerDiscordUserId, 'totp-owner');
+    });
+  });
+
+  describe('consumeGrant scope enforcement', () => {
+    it('allows scoped credentials with grant.consume and denies those without it', async () => {
+      const repos = createInMemoryRepositories();
+      const svcs = createServices({ repositories: repos });
+      const owner = createDiscordPrincipal('owner-grant');
+      const { resource } = await svcs.resource.createResource('Grant Res', owner);
+      await svcs.resource.createField(resource.id, 'API_KEY', 'secret-val', owner);
+
+      const scopedRequesterWithout = {
+        type: 'PAWTHY_TOKEN' as const,
+        id: 'cred-1',
+        subjectId: 'req-grant',
+        authKind: 'PAWTHY' as const,
+        audience: 'cli',
+        scopes: ['request.create', 'secret.value.read'],
+      };
+      const scopedRequesterWith = {
+        ...scopedRequesterWithout,
+        scopes: ['request.create', 'secret.value.read', 'grant.consume'],
+      };
+
+      const reqRes = await svcs.approval.createApprovalRequest({
+        resourceId: resource.id,
+        principal: scopedRequesterWith,
+        action: 'secret.value.read',
+        targetKey: 'API_KEY',
+      });
+      assert.ok(reqRes.success && reqRes.request);
+
+      const decRes = await svcs.approval.recordDecision(reqRes.request.id, 'APPROVE', owner);
+      assert.ok(decRes.success && decRes.grant);
+      const grant = decRes.grant;
+
+      const unscopedTokenRequester = {
+        type: 'PAWTHY_TOKEN' as const,
+        id: 'cred-1',
+        subjectId: 'req-grant',
+        authKind: 'PAWTHY' as const,
+        audience: 'cli',
+      };
+
+      await assert.rejects(
+        svcs.approval.consumeGrant(
+          grant.id,
+          unscopedTokenRequester,
+          'secret.value.read',
+          grant.targetVersion,
+          grant.policyVersion
+        ),
+        /grant\.consume/i
+      );
+
+      await assert.rejects(
+        svcs.approval.consumeGrant(
+          grant.id,
+          scopedRequesterWithout,
+          'secret.value.read',
+          grant.targetVersion,
+          grant.policyVersion
+        ),
+        /grant\.consume/i
+      );
+
+      const consumed = await svcs.approval.consumeGrant(
+        grant.id,
+        scopedRequesterWith,
+        'secret.value.read',
+        grant.targetVersion,
+        grant.policyVersion
+      );
+      assert.strictEqual(consumed.id, grant.id);
+    });
+
+    it('records QUEUED and FAILURE (never SUCCESS) when revealField decryption fails', async () => {
+      const repos = createInMemoryRepositories();
+      const svcs = createServices({ repositories: repos });
+      const owner = createDiscordPrincipal('owner-fail-reveal');
+      const { resource } = await svcs.resource.createResource('Fail Reveal Res', owner);
+      await svcs.resource.createField(resource.id, 'BROKEN', 'val', owner);
+
+      repos.resourceFields.findByResourceAndName = async () => {
+        throw new Error('Decryption auth tag mismatch');
+      };
+
+      await assert.rejects(
+        svcs.resource.revealField(resource.id, 'BROKEN', owner),
+        /Decryption auth tag mismatch/
+      );
+
+      const revealEvents = (
+        await repos.audit.findByScope({ type: 'RESOURCE', id: resource.id })
+      ).filter((e) => e.eventType === 'SECRET_REVEAL');
+      assert.deepStrictEqual(
+        revealEvents.map((e) => e.outcomeCode),
+        ['QUEUED', 'FAILURE']
+      );
     });
   });
 });
