@@ -205,6 +205,7 @@ describe('OutboxWorker & Callback State Machine', () => {
       // Create an approval request
       const reqRes = await services.approval.createApprovalRequest({
         resourceId: env.resourceId,
+        principal: createDiscordPrincipal('requester-x'),
         context: { requesterId: 'requester-x', reason: 'Deployment access' },
       });
       assert.equal(reqRes.success, true);
@@ -258,6 +259,7 @@ describe('OutboxWorker & Callback State Machine', () => {
 
       const reqRes = await services.approval.createApprovalRequest({
         resourceId: env.resourceId,
+        principal: createDiscordPrincipal('requester-y'),
         context: { requesterId: 'requester-y', reason: 'Staging access' },
       });
       assert.equal(reqRes.success, true);
@@ -514,6 +516,7 @@ describe('OutboxWorker & Callback State Machine', () => {
         // Enqueue approval callback
         const reqRes = await services.approval.createApprovalRequest({
           resourceId: env.resourceId,
+          principal: createDiscordPrincipal('requester-hook'),
           context: { requesterId: 'requester-hook', reason: 'Test hook' },
         });
         assert.ok(reqRes.request);

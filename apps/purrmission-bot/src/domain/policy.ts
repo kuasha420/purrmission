@@ -14,7 +14,7 @@ import type {
   AuthoritySource,
   PolicyTarget,
 } from './models.js';
-import { authorizationSubjectId, validatePrincipal } from './principal.js';
+import { authorizationSubjectId, isHumanPrincipalType, validatePrincipal } from './principal.js';
 
 import type {
   ApprovalGrantRepository,
@@ -267,16 +267,13 @@ export async function hasCapability(
     return deny('INSUFFICIENT_SCOPES', 'Credential has no capability scopes.');
   }
 
-  if (
+  const isUnboundOwnSubjectAudit =
     isServicePrincipal(principal) &&
     !principal.credentialTarget &&
-    capability === 'audit.export' &&
+    (capability === 'audit.export' || capability === 'audit.own.read') &&
     target.type === 'SUBJECT' &&
-    target.id === authorizationSubjectId(principal)
-  ) {
-    return allow('SERVICE', 'Service may export its exact own-subject audit trail.');
-  }
-  if (isServicePrincipal(principal) && !principal.credentialTarget) {
+    target.id === authorizationSubjectId(principal);
+  if (isServicePrincipal(principal) && !principal.credentialTarget && !isUnboundOwnSubjectAudit) {
     return deny(
       'TARGET_SCOPE_MISMATCH',
       'Service credential has no immutable authorization target.'
@@ -354,31 +351,31 @@ export async function hasCapability(
   if (isServicePrincipal(principal)) {
     const binding = principal.credentialTarget;
     if (!binding) {
-      return deny('TARGET_SCOPE_MISMATCH', 'Service credential target is missing.');
+      if (!isUnboundOwnSubjectAudit) {
+        return deny('TARGET_SCOPE_MISMATCH', 'Service credential target is missing.');
+      }
+    } else {
+      const bound =
+        (binding.type === 'ACCOUNT' &&
+          target.type === 'SUBJECT' &&
+          binding.id === target.id &&
+          binding.id === authorizationSubjectId(principal)) ||
+        (binding.type === 'PROJECT' && !!projectId && binding.id === projectId) ||
+        (binding.type === 'ENVIRONMENT' &&
+          !!resolvedEnvironment &&
+          binding.id === resolvedEnvironment.id) ||
+        (binding.type === 'RESOURCE' && !!resourceId && binding.id === resourceId);
+      if (!bound) {
+        return deny(
+          'TARGET_SCOPE_MISMATCH',
+          'Service credential is not bound to this exact authorization target.'
+        );
+      }
     }
-    const bound =
-      (binding.type === 'ACCOUNT' &&
-        target.type === 'SUBJECT' &&
-        binding.id === target.id &&
-        binding.id === authorizationSubjectId(principal)) ||
-      (binding.type === 'PROJECT' && !!projectId && binding.id === projectId) ||
-      (binding.type === 'ENVIRONMENT' &&
-        !!resolvedEnvironment &&
-        binding.id === resolvedEnvironment.id) ||
-      (binding.type === 'RESOURCE' && !!resourceId && binding.id === resourceId);
-    if (!bound) {
-      return deny(
-        'TARGET_SCOPE_MISMATCH',
-        'Service credential is not bound to this exact authorization target.'
-      );
-    }
-    return allow('SERVICE', 'Target-bound service credential has the required exact scope.');
+    // Always fall through to capability-specific ownership and deny-override checks.
   }
 
-  const userId =
-    principal.type === 'DISCORD_USER' || principal.type === 'PAWTHY_TOKEN'
-      ? authorizationSubjectId(principal)
-      : null;
+  const userId = isHumanPrincipalType(principal.type) ? authorizationSubjectId(principal) : null;
 
   if (projectId && userId && repositories.projects) {
     const project = await repositories.projects.findById(projectId);
@@ -408,7 +405,7 @@ export async function hasCapability(
   switch (capability) {
     // --- PROJECT CAPABILITIES ---
     case 'project.create':
-      if (principal.type === 'DISCORD_USER' || principal.type === 'PAWTHY_TOKEN') {
+      if (isHumanPrincipalType(principal.type)) {
         return allow('OWNER', 'Authenticated user may create a project.', [
           'AUTHENTICATED_SUBJECT',
         ]);
@@ -417,6 +414,9 @@ export async function hasCapability(
 
     case 'project.view':
     case 'project.members.view':
+      if (isServicePrincipal(principal) && projectId) {
+        return allow('SERVICE', 'Target-bound service credential can view project.');
+      }
       if (isProjectOwner) return allow('OWNER', 'Project Owner can view project');
       if (pMemberRole === 'WRITER') return allow('WRITER', 'Project Writer can view project');
       if (pMemberRole === 'READER') return allow('READER', 'Project Reader can view project');
@@ -431,6 +431,9 @@ export async function hasCapability(
 
     // --- ENVIRONMENT CAPABILITIES ---
     case 'environment.view':
+      if (isServicePrincipal(principal) && resolvedEnvironment) {
+        return allow('SERVICE', 'Target-bound service credential can view environment.');
+      }
       if (isProjectOwner) return allow('OWNER', 'Project Owner can view environment');
       if (pMemberRole === 'WRITER') return allow('WRITER', 'Project Writer can view environment');
       if (pMemberRole === 'READER') return allow('READER', 'Project Reader can view environment');
@@ -448,7 +451,7 @@ export async function hasCapability(
 
     // --- RESOURCE CAPABILITIES ---
     case 'resource.create':
-      if (principal.type === 'DISCORD_USER' || principal.type === 'PAWTHY_TOKEN') {
+      if (isHumanPrincipalType(principal.type)) {
         return allow('OWNER', 'Authenticated user may register a resource.', [
           'AUTHENTICATED_SUBJECT',
         ]);
@@ -456,6 +459,9 @@ export async function hasCapability(
       return deny('INVALID_AUTH', 'Only an authenticated user may register a resource.');
 
     case 'resource.view':
+      if (isServicePrincipal(principal) && resourceId) {
+        return allow('SERVICE', 'Target-bound service credential can view resource.');
+      }
       if (isResourceOwner) return allow('OWNER', 'Resource Owner can view resource');
       if (pMemberRole === 'WRITER') return allow('WRITER', 'Project Writer can view resource');
       if (pMemberRole === 'READER') return allow('READER', 'Project Reader can view resource');
@@ -485,6 +491,9 @@ export async function hasCapability(
 
     // --- SECRET CAPABILITIES ---
     case 'secret.metadata.read':
+      if (isServicePrincipal(principal) && resourceId) {
+        return allow('SERVICE', 'Target-bound service credential can read secret metadata.');
+      }
       if (isResourceOwner) return allow('OWNER', 'Resource Owner can read secret metadata');
       if (pMemberRole === 'WRITER')
         return allow('WRITER', 'Project Writer can read secret metadata');
@@ -514,6 +523,9 @@ export async function hasCapability(
       return deny('NO_ROLE', 'No secret metadata access');
 
     case 'secret.value.read':
+      if (isServicePrincipal(principal) && resourceId) {
+        return allow('SERVICE', 'Target-bound service credential can read secrets.');
+      }
       if (isResourceOwner) return allow('OWNER', 'Resource Owner can read secrets');
       if (pMemberRole === 'WRITER') return allow('WRITER', 'Project Writer can read secrets');
       if (pMemberRole === 'READER') return allow('READER', 'Project Reader can read secrets');
@@ -521,12 +533,18 @@ export async function hasCapability(
 
     case 'secret.write':
     case 'secret.delete':
+      if (isServicePrincipal(principal) && resourceId) {
+        return allow('SERVICE', 'Target-bound service credential can modify secrets.');
+      }
       if (isResourceOwner) return allow('OWNER', 'Resource Owner can write secrets');
       if (pMemberRole === 'WRITER') return allow('WRITER', 'Project Writer can write secrets');
       return deny('NO_ROLE', 'Only Owner or Writer can modify secrets');
 
     // --- TOTP CAPABILITIES ---
     case 'totp.metadata.read':
+      if (isServicePrincipal(principal) && resourceId) {
+        return allow('SERVICE', 'Target-bound service credential can read TOTP metadata.');
+      }
       if (context.totpAccountId && repositories.totp && userId) {
         const account = await repositories.totp.findMetadataById(context.totpAccountId);
         if (account?.ownerDiscordUserId === userId) {
@@ -539,6 +557,9 @@ export async function hasCapability(
       return deny('NO_ROLE', 'No TOTP metadata access');
 
     case 'totp.code.read':
+      if (isServicePrincipal(principal) && resourceId) {
+        return allow('SERVICE', 'Target-bound service credential can read TOTP code.');
+      }
       if (!context.resourceId && context.totpAccountId && repositories.totp && userId) {
         const account = await repositories.totp.findMetadataById(context.totpAccountId);
         if (account?.ownerDiscordUserId === userId) {
@@ -621,7 +642,10 @@ export async function hasCapability(
           'SCOPED_CREDENTIAL',
         ]);
       }
-      if (principal.type === 'DISCORD_USER' || principal.type === 'PAWTHY_TOKEN') {
+      if (isServicePrincipal(principal) && resourceId) {
+        return allow('SERVICE', 'Target-bound service credential may create a request.');
+      }
+      if (isHumanPrincipalType(principal.type)) {
         return allow('READER', 'Authenticated user may create an eligible request.', [
           'AUTHENTICATED_SUBJECT',
         ]);
@@ -630,11 +654,19 @@ export async function hasCapability(
 
     case 'request.view-own':
     case 'request.cancel-own':
-      if (resolvedRequest && userId) {
-        if (resolvedRequest.requesterId === userId) {
+      if (resolvedRequest) {
+        if (userId && resolvedRequest.requesterId === userId) {
           return allow('READER', 'Requester may view or cancel their own request.', [
             'AUTHENTICATED_SUBJECT',
           ]);
+        }
+        if (
+          isServicePrincipal(principal) &&
+          resolvedRequest.requesterId === authorizationSubjectId(principal) &&
+          (resolvedRequest.requesterType === 'SERVICE' ||
+            resolvedRequest.requesterType === 'SERVICE_PRINCIPAL')
+        ) {
+          return allow('SERVICE', 'Service principal may view or cancel its own request.');
         }
       }
       return deny('NO_ROLE', 'Requester does not own this request.');
@@ -670,9 +702,13 @@ export async function hasCapability(
       if (grant.expiresAt <= now) {
         return deny('GRANT_EXPIRED', 'Grant has expired.');
       }
+      const isWebFamilyPair =
+        grant.authFamily === 'WEB' &&
+        (grant.authKind === 'WEB_SESSION' || grant.authKind === 'WEB_BEARER') &&
+        (principal.authKind === 'WEB_SESSION' || principal.authKind === 'WEB_BEARER');
       if (
         grant.requesterId !== authorizationSubjectId(principal) ||
-        grant.authKind !== principal.authKind ||
+        (grant.authKind !== principal.authKind && !isWebFamilyPair) ||
         grant.resourceId !== resourceId ||
         (context.requiredAuthFamily !== undefined &&
           grant.authFamily !== context.requiredAuthFamily) ||
@@ -786,7 +822,7 @@ export async function hasCapability(
     }
 
     case 'token.manage-own':
-      if (principal.type !== 'DISCORD_USER' && principal.type !== 'PAWTHY_TOKEN') {
+      if (!isHumanPrincipalType(principal.type)) {
         return deny('INVALID_AUTH', 'Only an authenticated user may manage their own tokens.');
       }
       if (context.subjectId && context.subjectId !== authorizationSubjectId(principal)) {

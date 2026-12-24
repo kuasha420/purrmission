@@ -674,8 +674,14 @@ export interface CreateProjectMemberInput {
 // RBAC & Capabilities (Prerequisite 1/9)
 // ----------------------------------------------------
 
-export type PrincipalType = 'DISCORD_USER' | 'PAWTHY_TOKEN' | 'RESOURCE_API_KEY' | 'SERVICE';
-export type AuthKind = 'DISCORD' | 'PAWTHY' | 'API_KEY' | 'SERVICE';
+export type PrincipalType =
+  | 'DISCORD_USER'
+  | 'WEB_SESSION'
+  | 'WEB_BEARER'
+  | 'PAWTHY_TOKEN'
+  | 'RESOURCE_API_KEY'
+  | 'SERVICE';
+export type AuthKind = 'DISCORD' | 'WEB_SESSION' | 'WEB_BEARER' | 'PAWTHY' | 'API_KEY' | 'SERVICE';
 
 export interface Principal {
   /** Stable credential/session record identifier. Never use this as the authorization subject. */

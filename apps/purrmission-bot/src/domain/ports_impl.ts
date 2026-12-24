@@ -19,7 +19,7 @@ import type {
 } from './models.js';
 import type { Repositories } from './repositories.js';
 import type { Prisma } from '@prisma/client';
-import { validatePrincipal } from './principal.js';
+import { authFamilyForPrincipal, validatePrincipal } from './principal.js';
 import { hasCapability } from './policy.js';
 import { ProjectService } from './project.js';
 import { ResourceService, ApprovalService } from './services.js';
@@ -88,10 +88,52 @@ export class DomainPortsImpl implements DomainPorts {
     );
   }
 
-  async listProjects(principal: Principal, _correlationId?: string): Promise<Project[]> {
+  async listProjects(principal: Principal, correlationId?: string): Promise<Project[]> {
     this.ensureValidPrincipal(principal);
+    if (principal.type === 'RESOURCE_API_KEY') {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: 'DOMAIN',
+        operation: 'project.view',
+        outcomeCode: 'DENIED',
+        decisionCode: 'DENY',
+        reasonCode: 'INVALID_AUTH',
+        authoritySources: [],
+        targetType: 'PROJECT',
+        targetId: 'list',
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        correlationId,
+        payload: { reason: 'Resource API keys cannot list projects.' },
+      });
+      throw new ForbiddenError('Resource API keys cannot list projects.');
+    }
     if (principal.type === 'SERVICE') {
       return [];
+    }
+    if (principal.scopes && !principal.scopes.includes('project.view')) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: 'DOMAIN',
+        operation: 'project.view',
+        outcomeCode: 'DENIED',
+        decisionCode: 'DENY',
+        reasonCode: 'INSUFFICIENT_SCOPES',
+        authoritySources: [],
+        targetType: 'PROJECT',
+        targetId: 'list',
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        correlationId,
+        payload: { reason: 'Credential lacks the required project.view capability scope.' },
+      });
+      throw new ForbiddenError('Credential lacks the required project.view capability scope.');
     }
     return this.projectService.listProjects(principal.subjectId);
   }
@@ -417,14 +459,7 @@ export class DomainPortsImpl implements DomainPorts {
         throw new ForbiddenError('Failed to resolve target versions for grant consumption');
       }
 
-      const authFamily =
-        principal.type === 'PAWTHY_TOKEN'
-          ? 'PAWTHY_CLI'
-          : principal.type === 'RESOURCE_API_KEY'
-            ? 'RESOURCE_KEY'
-            : principal.type === 'SERVICE'
-              ? 'SERVICE'
-              : 'DISCORD';
+      const authFamily = authFamilyForPrincipal(principal);
       const audience = principal.audience || 'purrmission-bot';
 
       try {
@@ -864,14 +899,40 @@ export class DomainPortsImpl implements DomainPorts {
       authFamily?: string;
       audience?: string;
     },
-    _correlationId?: string
+    correlationId?: string
   ): Promise<{ success: boolean; request?: ApprovalRequest; error?: string }> {
     this.ensureValidPrincipal(principal);
+    const auth = await hasCapability(this.repositories, principal, 'request.create', {
+      resourceId,
+    });
+    if (!auth.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'request.create',
+        outcomeCode: 'DENIED',
+        capability: 'request.create',
+        decisionCode: auth.decisionCode,
+        reasonCode: auth.reasonCode,
+        authoritySources: auth.authoritySources,
+        targetType: 'RESOURCE',
+        targetId: resourceId,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        resourceId,
+        correlationId: correlationId ?? principal.correlationId,
+        payload: { reason: auth.safeExplanation },
+      });
+      throw new ForbiddenError(auth.safeExplanation);
+    }
     return this.approvalService.createApprovalRequest({
       resourceId,
       principal,
       requesterId: principal.subjectId,
-      requesterType: principal.type === 'SERVICE' ? 'SERVICE_PRINCIPAL' : 'DISCORD_USER',
+      requesterType: principal.type === 'SERVICE' ? 'SERVICE_PRINCIPAL' : principal.type,
       authKind: principal.authKind,
       authFamily: options?.authFamily,
       audience: options?.audience,

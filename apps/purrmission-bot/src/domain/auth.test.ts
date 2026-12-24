@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createInMemoryRepositories } from './repositories.mock.js';
 import { createServices } from './services.js';
-import { AccessDeniedError, InvalidGrantError, PAWTHY_SCOPES } from './auth.js';
+import { AccessDeniedError, ForbiddenError, InvalidGrantError, PAWTHY_SCOPES } from './auth.js';
 
 describe('AuthService credential lifecycle', () => {
   test('creates an unpredictable, bounded device flow', async () => {
@@ -79,13 +79,49 @@ describe('AuthService credential lifecycle', () => {
     const inventory = await services.auth.listOwnCredentials(principal);
     assert.equal(inventory.length, 1);
     assert.equal('digest' in inventory[0], false);
+    assert.equal('digestKeyId' in inventory[0], false);
+    assert.equal('prefix' in inventory[0], false);
     const rotated = await services.auth.rotateOwnCredential(principal, exchange.apiToken.id);
     assert.equal('digest' in rotated.credential, false);
+    assert.equal('digestKeyId' in rotated.credential, false);
+    assert.equal('prefix' in rotated.credential, false);
     assert.equal(await services.auth.validateToken(exchange.token), null);
     const rotatedPrincipal = await services.auth.validateToken(rotated.plaintext);
     assert.ok(rotatedPrincipal);
 
     await services.auth.revokeOwnCredential(rotatedPrincipal, rotated.credential.id);
     assert.equal(await services.auth.validateToken(rotated.plaintext), null);
+  });
+
+  test('denies own-credential operations when token lacks token.manage-own scope', async () => {
+    const repositories = createInMemoryRepositories();
+    const services = createServices({ repositories });
+    const flow = await services.auth.initiateDeviceFlow();
+    await services.auth.approveSession(flow.userCode, 'user-4');
+    const exchange = await services.auth.exchangeCodeForToken(flow.deviceCode);
+    assert.ok(exchange);
+    const principal = await services.auth.validateToken(exchange.token);
+    assert.ok(principal);
+
+    const unscopedPrincipal = {
+      ...principal,
+      scopes: ['project.view'],
+    };
+    const noScopesPrincipal = {
+      ...principal,
+      scopes: undefined,
+    };
+
+    for (const denied of [unscopedPrincipal, noScopesPrincipal]) {
+      await assert.rejects(services.auth.listOwnCredentials(denied), ForbiddenError);
+      await assert.rejects(
+        services.auth.rotateOwnCredential(denied, exchange.apiToken.id),
+        ForbiddenError
+      );
+      await assert.rejects(
+        services.auth.revokeOwnCredential(denied, exchange.apiToken.id),
+        ForbiddenError
+      );
+    }
   });
 });

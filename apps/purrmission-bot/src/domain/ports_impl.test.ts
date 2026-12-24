@@ -596,5 +596,59 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
       assert.ok(req);
       assert.equal(req.status, 'CANCELLED');
     });
+
+    it('enforces project.view scope and rejects RESOURCE_API_KEY on listProjects', async () => {
+      await assert.rejects(
+        services.ports.listProjects({
+          type: 'RESOURCE_API_KEY',
+          id: 'res-key-1',
+          subjectId: 'res-1',
+          authKind: 'API_KEY',
+          scopes: ['project.view', 'request.create'],
+        }),
+        ForbiddenError
+      );
+
+      await assert.rejects(
+        services.ports.listProjects({
+          type: 'PAWTHY_TOKEN',
+          id: 'tok-1',
+          subjectId: 'user-owner',
+          actorDiscordId: 'user-owner',
+          authKind: 'PAWTHY',
+          audience: 'cli',
+          scopes: ['request.create'],
+        }),
+        ForbiddenError
+      );
+    });
+
+    it('enforces request.create capability on createApprovalRequest', async () => {
+      const project = await services.ports.createProject(ownerPrincipal, { name: 'App' });
+      const env = await services.ports.createEnvironment(ownerPrincipal, {
+        projectId: project.id,
+        name: 'Prod',
+        slug: 'prod',
+      });
+      assert.ok(env.resourceId);
+
+      await assert.rejects(
+        services.ports.createApprovalRequest(
+          {
+            type: 'PAWTHY_TOKEN',
+            id: 'tok-no-req',
+            subjectId: 'user-writer',
+            actorDiscordId: 'user-writer',
+            authKind: 'PAWTHY',
+            audience: 'cli',
+            scopes: ['project.view'],
+          },
+          env.resourceId,
+          'secret.value.read',
+          'DATABASE_URL'
+        ),
+        ForbiddenError
+      );
+    });
   });
 });

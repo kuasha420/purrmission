@@ -43,7 +43,7 @@ import {
   DomainAuthorizationError,
 } from './errors.js';
 import { getEffectiveGuardians, hasCapability } from './policy.js';
-import { createDiscordPrincipal, validatePrincipal } from './principal.js';
+import { authFamilyForPrincipal, createDiscordPrincipal, validatePrincipal } from './principal.js';
 import { generateTOTPCode } from './totp.js';
 import { encryptValue } from '../infra/crypto.js';
 import {
@@ -53,7 +53,7 @@ import {
   KeyManager,
 } from './crypto.js';
 import { DomainPorts } from './ports.js';
-import { resolveTargetVersions } from './target_versions.js';
+import { digestVersions, resolveTargetVersions } from './target_versions.js';
 import { createRepositoryMetadataQueryService } from './metadata_persistence.js';
 import type { MetadataQueryService } from './metadata_queries.js';
 import { DomainPortsImpl } from './ports_impl.js';
@@ -190,6 +190,41 @@ export class ApprovalService {
   ): Promise<CreateApprovalRequestResult> {
     const { repositories } = this.deps;
 
+    // Require authenticated principal and evaluate request.create capability before resource lookup
+    const principal = input.principal;
+    if (!principal) {
+      throw new ForbiddenError(
+        'Authenticated principal is required to create an approval request.'
+      );
+    }
+
+    const requestCreateAuth = await hasCapability(repositories, principal, 'request.create', {
+      resourceId: input.resourceId,
+    });
+    if (!requestCreateAuth.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'request.create',
+        outcomeCode: 'DENIED',
+        capability: 'request.create',
+        decisionCode: requestCreateAuth.decisionCode,
+        reasonCode: requestCreateAuth.reasonCode,
+        authoritySources: requestCreateAuth.authoritySources,
+        targetType: 'RESOURCE',
+        targetId: input.resourceId,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        resourceId: input.resourceId,
+        correlationId: principal.correlationId,
+        payload: { reason: requestCreateAuth.safeExplanation },
+      });
+      throw new ForbiddenError(requestCreateAuth.safeExplanation);
+    }
+
     // Verify resource exists
     const resource = await repositories.resources.findById(input.resourceId);
     if (!resource) {
@@ -206,25 +241,10 @@ export class ApprovalService {
       };
     }
 
-    // Resolve principal / requester provenance
-    const principal =
-      input.principal ||
-      createDiscordPrincipal(
-        input.requesterId ||
-          (input.context?.requesterId ? String(input.context.requesterId) : 'legacy')
-      );
     const requesterId = principal.subjectId;
     const requesterType = principal.type;
     const authKind = principal.authKind;
-    const authFamily =
-      input.authFamily ||
-      (principal.type === 'PAWTHY_TOKEN'
-        ? 'PAWTHY_CLI'
-        : principal.type === 'RESOURCE_API_KEY'
-          ? 'RESOURCE_KEY'
-          : principal.type === 'SERVICE'
-            ? 'SERVICE'
-            : 'DISCORD');
+    const authFamily = input.authFamily || authFamilyForPrincipal(principal);
     const audience = input.audience || principal.audience || 'purrmission-bot';
     const action = input.action || 'resource.view';
     const reason = input.reason || null;
@@ -692,67 +712,125 @@ export class ApprovalService {
 
         if (decision === 'APPROVE') {
           if (request.action === 'totp.code.read') {
+            const nowMs = Date.now();
             // TOTP grants expire in 5 minutes (300 seconds) max
-            grantExpiresAt = new Date(Date.now() + 5 * 60 * 1000);
+            grantExpiresAt = new Date(nowMs + 5 * 60 * 1000);
 
-            // Check if requester is TOTP custody owner:
+            // Fail closed if resource, linked TOTP account, or account metadata is missing
             const resource = await repositories.resources.findById(request.resourceId, tx);
-            if (resource && resource.totpAccountId) {
-              const accountMetadata = await repositories.totp.findMetadataById(
-                resource.totpAccountId,
+            if (!resource || !resource.totpAccountId) {
+              throw new AccessDeniedError(
+                'TOTP approval requires a currently linked TOTP account on the resource.'
+              );
+            }
+            const accountMetadata = await repositories.totp.findMetadataById(
+              resource.totpAccountId,
+              tx
+            );
+            if (!accountMetadata) {
+              throw new AccessDeniedError('Linked TOTP account could not be found.');
+            }
+            const expectedTargetVersion = digestVersions(
+              'totp-link',
+              accountMetadata.version,
+              resource.totpLinkVersion
+            );
+            if (
+              request.targetId !== resource.totpAccountId ||
+              request.targetVersion !== expectedTargetVersion
+            ) {
+              throw new AccessDeniedError(
+                'TOTP account link or seed version changed while this approval request was pending.'
+              );
+            }
+
+            if (accountMetadata.ownerDiscordUserId !== request.requesterId) {
+              // Delegated TOTP access: link envelope policy and consent consumption are MANDATORY
+              const linkEnvelope = validateTOTPLinkEnvelope(resource.totpDelegationEnvelope);
+              if (
+                !linkEnvelope ||
+                linkEnvelope.resourceId !== resource.id ||
+                linkEnvelope.accountOwnerDiscordUserId !== accountMetadata.ownerDiscordUserId ||
+                linkEnvelope.accountVersion !== accountMetadata.version ||
+                linkEnvelope.linkPolicyVersion !== resource.totpLinkVersion
+              ) {
+                throw new AccessDeniedError(
+                  'TOTP link envelope is missing, stale, or does not match current account custody and version.'
+                );
+              }
+              const policy = linkEnvelope.delegationPolicy;
+              if (
+                !policy.allowDelegation ||
+                !policy.allowedOperations.includes(CODE_OPERATION) ||
+                !policy.allowedAuthFamilies.includes(request.authFamily) ||
+                !policy.allowedAudiences.includes(request.audience)
+              ) {
+                throw new AccessDeniedError(
+                  'The current TOTP link policy does not permit this delegated approval.'
+                );
+              }
+
+              let consent: TOTPDelegationConsent | null = null;
+              if (consentId) {
+                consent = await repositories.totp.findDelegationConsentById(consentId, tx);
+              }
+              if (!consent) {
+                throw new AccessDeniedError(
+                  'Delegated TOTP approval requires an active, unconsumed TOTP delegation consent from the custody owner.'
+                );
+              }
+
+              if (
+                consent.authFamily !== request.authFamily ||
+                consent.audience !== request.audience ||
+                consent.operation !== request.action ||
+                consent.requesterId !== request.requesterId ||
+                consent.resourceId !== request.resourceId ||
+                consent.totpAccountId !== resource.totpAccountId ||
+                consent.ownerDiscordUserId !== accountMetadata.ownerDiscordUserId ||
+                consent.accountVersion !== accountMetadata.version ||
+                consent.linkVersion !== resource.totpLinkVersion
+              ) {
+                throw new AccessDeniedError(
+                  'TOTP delegation consent bindings do not match the current account custody, version, operation, auth family, audience, or subject.'
+                );
+              }
+
+              grantExpiresAt = new Date(
+                Math.min(
+                  nowMs + 5 * 60 * 1000,
+                  nowMs + policy.maxGrantTtlSeconds * 1000,
+                  consent.maxGrantExpiresAt.getTime()
+                )
+              );
+              if (grantExpiresAt.getTime() <= nowMs) {
+                throw new AccessDeniedError(
+                  'TOTP delegation consent grant expiry has already elapsed.'
+                );
+              }
+
+              const consumedConsent = await repositories.totp.consumeDelegationConsent(
+                {
+                  id: consent.id,
+                  resourceId: request.resourceId,
+                  totpAccountId: resource.totpAccountId,
+                  operation: request.action,
+                  requesterId: request.requesterId,
+                  ownerDiscordUserId: accountMetadata.ownerDiscordUserId,
+                  authFamily: request.authFamily,
+                  audience: request.audience,
+                  accountVersion: accountMetadata.version,
+                  linkVersion: resource.totpLinkVersion,
+                  grantExpiresAt,
+                },
                 tx
               );
-              if (accountMetadata && accountMetadata.ownerDiscordUserId !== request.requesterId) {
-                // Delegated TOTP access: consent consumption is MANDATORY
-                let consent: TOTPDelegationConsent | null = null;
-                if (consentId) {
-                  consent = await repositories.totp.findDelegationConsentById(consentId, tx);
-                }
-                if (!consent) {
-                  throw new AccessDeniedError(
-                    'Delegated TOTP approval requires an active, unconsumed TOTP delegation consent from the custody owner.'
-                  );
-                }
-
-                if (
-                  consent.authFamily !== request.authFamily ||
-                  consent.audience !== request.audience ||
-                  consent.operation !== request.action ||
-                  consent.requesterId !== request.requesterId ||
-                  consent.resourceId !== request.resourceId
-                ) {
-                  throw new AccessDeniedError(
-                    'TOTP delegation consent bindings do not match the requested operation, auth family, audience, or subject.'
-                  );
-                }
-
-                grantExpiresAt = new Date(
-                  Math.min(Date.now() + 5 * 60 * 1000, consent.maxGrantExpiresAt.getTime())
+              if (!consumedConsent) {
+                throw new AccessDeniedError(
+                  'TOTP delegation consent is invalid, expired, or was already consumed.'
                 );
-
-                const consumedConsent = await repositories.totp.consumeDelegationConsent(
-                  {
-                    id: consent.id,
-                    resourceId: request.resourceId,
-                    totpAccountId: consent.totpAccountId,
-                    operation: request.action,
-                    requesterId: request.requesterId,
-                    ownerDiscordUserId: consent.ownerDiscordUserId,
-                    authFamily: request.authFamily,
-                    audience: request.audience,
-                    accountVersion: consent.accountVersion,
-                    linkVersion: consent.linkVersion,
-                    grantExpiresAt,
-                  },
-                  tx
-                );
-                if (!consumedConsent) {
-                  throw new AccessDeniedError(
-                    'TOTP delegation consent is invalid, expired, or was already consumed.'
-                  );
-                }
-                consumedConsentRecord = consent;
               }
+              consumedConsentRecord = consent;
             }
           }
         }
@@ -2304,7 +2382,20 @@ export class ResourceService {
     if (!resource || !resource.totpAccountId) {
       return false;
     }
-    return Boolean(await repositories.totp.findMetadataById(resource.totpAccountId));
+    const account = await repositories.totp.findMetadataById(resource.totpAccountId);
+    if (!account) {
+      return false;
+    }
+    const envelope = validateTOTPLinkEnvelope(resource.totpDelegationEnvelope);
+    if (!envelope) {
+      return false;
+    }
+    return (
+      envelope.resourceId === resource.id &&
+      envelope.accountOwnerDiscordUserId === account.ownerDiscordUserId &&
+      envelope.accountVersion === account.version &&
+      envelope.linkPolicyVersion === resource.totpLinkVersion
+    );
   }
 
   /**
@@ -2682,14 +2773,7 @@ export class ResourceService {
         throw new AccessDeniedError('Resource target versions could not be resolved.');
       }
 
-      const authFamily =
-        userPrincipal.type === 'PAWTHY_TOKEN'
-          ? 'PAWTHY_CLI'
-          : userPrincipal.type === 'RESOURCE_API_KEY'
-            ? 'RESOURCE_KEY'
-            : userPrincipal.type === 'SERVICE'
-              ? 'SERVICE'
-              : 'DISCORD';
+      const authFamily = authFamilyForPrincipal(userPrincipal);
       const audience = userPrincipal.audience || 'purrmission-bot';
 
       const approvalService = this.deps.approval;
@@ -3075,14 +3159,7 @@ export class ResourceService {
       );
       if (!versions) return null;
 
-      const authFamily =
-        principal.type === 'PAWTHY_TOKEN'
-          ? 'PAWTHY_CLI'
-          : principal.type === 'RESOURCE_API_KEY'
-            ? 'RESOURCE_KEY'
-            : principal.type === 'SERVICE'
-              ? 'SERVICE'
-              : 'DISCORD';
+      const authFamily = authFamilyForPrincipal(principal);
       const audience = principal.audience || 'purrmission-bot';
 
       try {

@@ -656,10 +656,14 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       expiresInSeconds: z.number().int().min(60).max(31_536_000).optional(),
     })
     .strict();
-  const withoutDigest = <T extends { digest: string }>(credential: T): Omit<T, 'digest'> => {
+  const withoutDigest = <T extends { digest: string; digestKeyId?: string; prefix?: string }>(
+    credential: T
+  ): Omit<T, 'digest' | 'digestKeyId' | 'prefix'> => {
     const safe: Partial<T> = { ...credential };
     delete safe.digest;
-    return safe as Omit<T, 'digest'>;
+    delete safe.digestKeyId;
+    delete safe.prefix;
+    return safe as Omit<T, 'digest' | 'digestKeyId' | 'prefix'>;
   };
 
   // Configure Zod Validator

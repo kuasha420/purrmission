@@ -175,6 +175,8 @@ describe('Resource API', () => {
     const minted = JSON.parse(mintedResponse.payload);
     assert.match(minted.plaintext, /^pur_/);
     assert.strictEqual('digest' in minted.credential, false);
+    assert.strictEqual('digestKeyId' in minted.credential, false);
+    assert.strictEqual('prefix' in minted.credential, false);
 
     const inventoryResponse = await server.inject({
       method: 'GET',
@@ -184,7 +186,12 @@ describe('Resource API', () => {
     assert.strictEqual(inventoryResponse.statusCode, 200);
     const inventory = JSON.parse(inventoryResponse.payload);
     assert.ok(inventory.some(({ id }: { id: string }) => id === minted.credential.id));
-    assert.ok(inventory.every((item: Record<string, unknown>) => !('digest' in item)));
+    assert.ok(
+      inventory.every(
+        (item: Record<string, unknown>) =>
+          !('digest' in item) && !('digestKeyId' in item) && !('prefix' in item)
+      )
+    );
 
     const serviceResponse = await server.inject({
       method: 'POST',
@@ -200,6 +207,8 @@ describe('Resource API', () => {
     assert.strictEqual(serviceResponse.headers['cache-control'], 'no-store');
     const serviceCredential = JSON.parse(serviceResponse.payload);
     assert.strictEqual('digest' in serviceCredential.credential, false);
+    assert.strictEqual('digestKeyId' in serviceCredential.credential, false);
+    assert.strictEqual('prefix' in serviceCredential.credential, false);
     const servicePrincipal = await services.auth.validateToken(serviceCredential.plaintext, {
       audience: 'service',
     });
@@ -246,6 +255,8 @@ describe('Resource API', () => {
     assert.strictEqual(rotatedResponse.headers['cache-control'], 'no-store');
     const rotated = JSON.parse(rotatedResponse.payload);
     assert.strictEqual('digest' in rotated.credential, false);
+    assert.strictEqual('digestKeyId' in rotated.credential, false);
+    assert.strictEqual('prefix' in rotated.credential, false);
     assert.strictEqual(await services.resource.verifyApiKey(minted.plaintext), null);
     assert.ok(await services.resource.verifyApiKey(rotated.plaintext));
 

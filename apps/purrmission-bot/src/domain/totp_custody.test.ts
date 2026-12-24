@@ -495,4 +495,186 @@ describe('TOTP custody boundaries', () => {
     assert.equal(event.authKind, 'PAWTHY');
     assert.equal(event.actorId, ownerId);
   });
+
+  it('hasLinkedTOTP verifies account existence and link envelope coherence', async () => {
+    const ownerId = 'resource-owner';
+    const resourceId = await createOwnedResource(ownerId);
+    const account = await repos.totp.create({
+      ownerDiscordUserId: ownerId,
+      accountName: 'Coherence check',
+      secret: 'JBSWY3DPEHPK3PXP',
+    });
+
+    // Raw link without envelope fails closed
+    await repos.resources.update(resourceId, { totpAccountId: account.id, version: 'link-v1' });
+    assert.equal(await resourceService.hasLinkedTOTP(resourceId), false);
+
+    // Clear raw link, then perform a valid consented link
+    await repos.resources.update(resourceId, { totpAccountId: null });
+    const consent = await resourceService.createTOTPLinkConsent(
+      account.id,
+      resourceId,
+      createDiscordPrincipal(ownerId),
+      ownerId,
+      {}
+    );
+    await resourceService.linkTOTPAccount(
+      resourceId,
+      account.id,
+      createDiscordPrincipal(ownerId),
+      consent.id
+    );
+    assert.equal(await resourceService.hasLinkedTOTP(resourceId), true);
+
+    // Rotating seed version makes envelope stale -> fails closed
+    await repos.totp.update({ ...account, secret: 'KRSXG5DSNFXGOIDB' });
+    assert.equal(await resourceService.hasLinkedTOTP(resourceId), false);
+  });
+
+  it('P0-1: recordDecision fails closed on stale seed, allowDelegation=false, cross-owner relink, unlink, policy mismatch, and clamps TTL', async () => {
+    const audit = new AuditService({ repositories: repos });
+    const deps: ServiceDependencies = { repositories: repos, audit };
+    const approvalService = new ApprovalService(deps);
+    deps.approval = approvalService;
+    const svc = new ResourceService(deps);
+
+    const ownerId = 'resource-owner';
+    const seedOwnerA = 'seed-owner-a';
+    const seedOwnerB = 'seed-owner-b';
+    const requesterId = 'requester-1';
+    const guardianId = 'guardian-1';
+    const resourceId = await createOwnedResource(ownerId);
+    await repos.guardians.add({
+      resourceId,
+      discordUserId: guardianId,
+      role: 'GUARDIAN',
+    });
+
+    const linkWithPolicy = async (
+      seedOwner: string,
+      accountSecret: string,
+      policy: Record<string, unknown>
+    ) => {
+      const account = await repos.totp.create({
+        ownerDiscordUserId: seedOwner,
+        accountName: `Seed-${crypto.randomUUID().slice(0, 6)}`,
+        secret: accountSecret,
+      });
+      if ((await repos.resources.findById(resourceId))?.totpAccountId) {
+        await svc.unlinkTOTPAccount(resourceId, createDiscordPrincipal(ownerId));
+      }
+      const linkConsent = await svc.createTOTPLinkConsent(
+        account.id,
+        resourceId,
+        createDiscordPrincipal(seedOwner),
+        ownerId,
+        policy
+      );
+      await svc.linkTOTPAccount(
+        resourceId,
+        account.id,
+        createDiscordPrincipal(ownerId),
+        linkConsent.id
+      );
+      return account;
+    };
+
+    const makeRequestAndConsent = async (seedOwner: string, audience = 'purrmission-bot') => {
+      const reqRes = await approvalService.createApprovalRequest({
+        resourceId,
+        principal: createDiscordPrincipal(requesterId),
+        action: 'totp.code.read',
+        authFamily: 'DISCORD',
+        audience,
+      });
+      assert.ok(reqRes.success && reqRes.request);
+      const consent = await svc.createTOTPDelegationConsent(
+        {
+          resourceId,
+          requesterId,
+          operation: 'totp.code.read',
+          authFamily: 'DISCORD',
+          audience,
+        },
+        createDiscordPrincipal(seedOwner)
+      );
+      return { request: reqRes.request, consent };
+    };
+
+    const delegationPolicy = {
+      allowDelegation: true,
+      allowedOperations: ['totp.code.read'],
+      allowedAuthFamilies: ['DISCORD'],
+      allowedAudiences: ['purrmission-bot'],
+      maxGrantTtlSeconds: 60,
+    };
+
+    // 1. Stale seed version after request & consent creation fails closed
+    const acc1 = await linkWithPolicy(seedOwnerA, 'JBSWY3DPEHPK3PXP', delegationPolicy);
+    const pair1 = await makeRequestAndConsent(seedOwnerA);
+    await repos.totp.update({ ...acc1, secret: 'KRSXG5DSNFXGOIDB' });
+    const res1 = await approvalService.recordDecision(
+      pair1.request.id,
+      'APPROVE',
+      createDiscordPrincipal(guardianId),
+      pair1.consent.id
+    );
+    assert.equal(res1.success, false);
+    assert.equal(await repos.approvalGrants.findByRequestId(pair1.request.id), null);
+
+    // 2. Relink with allowDelegation: false fails closed even with prior consent
+    await linkWithPolicy(seedOwnerA, 'JBSWY3DPEHPK3PXP', delegationPolicy);
+    const pair2 = await makeRequestAndConsent(seedOwnerA);
+    await linkWithPolicy(seedOwnerA, 'JBSWY3DPEHPK3PXP', { allowDelegation: false });
+    const res2 = await approvalService.recordDecision(
+      pair2.request.id,
+      'APPROVE',
+      createDiscordPrincipal(guardianId),
+      pair2.consent.id
+    );
+    assert.equal(res2.success, false);
+    assert.equal(await repos.approvalGrants.findByRequestId(pair2.request.id), null);
+
+    // 3. Cross-owner relink takeover fails closed (never consumes owner A's consent for owner B's seed)
+    await linkWithPolicy(seedOwnerA, 'JBSWY3DPEHPK3PXP', delegationPolicy);
+    const pair3 = await makeRequestAndConsent(seedOwnerA);
+    await linkWithPolicy(seedOwnerB, 'KRSXG5DSNFXGOIDB', delegationPolicy);
+    const res3 = await approvalService.recordDecision(
+      pair3.request.id,
+      'APPROVE',
+      createDiscordPrincipal(guardianId),
+      pair3.consent.id
+    );
+    assert.equal(res3.success, false);
+    assert.equal((await repos.totp.findDelegationConsentById(pair3.consent.id))?.usedAt, null);
+    assert.equal(await repos.approvalGrants.findByRequestId(pair3.request.id), null);
+
+    // 4. Mid-pending unlink fails closed (never skips consent check and mints a grant)
+    await linkWithPolicy(seedOwnerA, 'JBSWY3DPEHPK3PXP', delegationPolicy);
+    const pair4 = await makeRequestAndConsent(seedOwnerA);
+    await svc.unlinkTOTPAccount(resourceId, createDiscordPrincipal(ownerId));
+    const res4 = await approvalService.recordDecision(
+      pair4.request.id,
+      'APPROVE',
+      createDiscordPrincipal(guardianId),
+      pair4.consent.id
+    );
+    assert.equal(res4.success, false);
+    assert.equal(await repos.approvalGrants.findByRequestId(pair4.request.id), null);
+
+    // 5. Valid delegated approval succeeds and clamps grant TTL to policy maxGrantTtlSeconds (60s)
+    await linkWithPolicy(seedOwnerA, 'JBSWY3DPEHPK3PXP', delegationPolicy);
+    const pair5 = await makeRequestAndConsent(seedOwnerA);
+    const beforeMs = Date.now();
+    const okRes = await approvalService.recordDecision(
+      pair5.request.id,
+      'APPROVE',
+      createDiscordPrincipal(guardianId),
+      pair5.consent.id
+    );
+    assert.equal(okRes.success, true);
+    assert.ok(okRes.grant);
+    const ttlMs = okRes.grant.expiresAt.getTime() - beforeMs;
+    assert.ok(ttlMs > 0 && ttlMs <= 65_000, `Expected TTL <= 65s, got ${ttlMs}ms`);
+  });
 });

@@ -931,3 +931,253 @@ describe('Guardian recipient resolution invariants', () => {
     );
   });
 });
+
+describe('Wave A SERVICE bypass and WEB principal regression tests', () => {
+  it('enforces ownership, deny overrides, grant checks, and audit co-requirements for bound SERVICE principals', async () => {
+    const resourceService: Principal = {
+      type: 'SERVICE',
+      id: 'svc-cred-1',
+      subjectId: 'ci-worker',
+      authKind: 'SERVICE',
+      audience: 'service',
+      credentialTarget: { type: 'RESOURCE', id: RESOURCE_ID },
+      scopes: [
+        'request.view-own',
+        'request.cancel-own',
+        'request.decide',
+        'totp.recovery.read',
+        'grant.consume',
+        'audit.export',
+      ],
+    };
+
+    // 1. request.view-own / request.cancel-own must NEVER access another user's request
+    for (const cap of ['request.view-own', 'request.cancel-own'] as const) {
+      const otherUserReq = await hasCapability(
+        capabilityRepositories({ request: approvalRequest(REQUESTER_ID) }),
+        resourceService,
+        cap,
+        { resourceId: RESOURCE_ID, requestId: 'request-1' }
+      );
+      assert.equal(otherUserReq.allowed, false);
+      assert.equal(otherUserReq.reasonCode, 'NO_ROLE');
+
+      // Even if a human requester ID matches the service name, requesterType blocks impersonation
+      const spoofedDiscordReq = await hasCapability(
+        capabilityRepositories({
+          request: approvalRequest('ci-worker', { requesterType: 'DISCORD_USER' }),
+        }),
+        resourceService,
+        cap,
+        { resourceId: RESOURCE_ID, requestId: 'request-1' }
+      );
+      assert.equal(spoofedDiscordReq.allowed, false);
+      assert.equal(spoofedDiscordReq.reasonCode, 'NO_ROLE');
+
+      // Service may view/cancel its OWN service-originated request on its bound resource
+      const ownSvcReq = await hasCapability(
+        capabilityRepositories({
+          request: approvalRequest('ci-worker', { requesterType: 'SERVICE' }),
+        }),
+        resourceService,
+        cap,
+        { resourceId: RESOURCE_ID, requestId: 'request-1' }
+      );
+      assert.equal(ownSvcReq.allowed, true);
+      assert.equal(ownSvcReq.reasonCode, 'SERVICE');
+    }
+
+    // 2. request.decide must NEVER bypass SELF_APPROVAL_FORBIDDEN or human decision authority
+    const selfDecide = await hasCapability(
+      capabilityRepositories({
+        request: approvalRequest('ci-worker', { requesterType: 'SERVICE' }),
+      }),
+      resourceService,
+      'request.decide',
+      { resourceId: RESOURCE_ID, requestId: 'request-1' }
+    );
+    assert.equal(selfDecide.allowed, false);
+    assert.equal(selfDecide.reasonCode, 'SELF_APPROVAL_FORBIDDEN');
+
+    const otherDecide = await hasCapability(
+      capabilityRepositories({ request: approvalRequest(REQUESTER_ID) }),
+      resourceService,
+      'request.decide',
+      { resourceId: RESOURCE_ID, requestId: 'request-1' }
+    );
+    assert.equal(otherDecide.allowed, false);
+    assert.equal(otherDecide.reasonCode, 'NO_ROLE');
+
+    // 3. totp.recovery.read must NEVER bypass RECOVERY_KEY_OWNER_REQUIRED
+    const recovery = await hasCapability(
+      capabilityRepositories(),
+      resourceService,
+      'totp.recovery.read',
+      { resourceId: RESOURCE_ID, totpAccountId: 'totp-1' }
+    );
+    assert.equal(recovery.allowed, false);
+    assert.equal(recovery.reasonCode, 'RECOVERY_KEY_OWNER_REQUIRED');
+
+    // 4. grant.consume must validate grant existence, expiry, subject, and scope
+    const missingGrant = await hasCapability(
+      capabilityRepositories(),
+      resourceService,
+      'grant.consume',
+      { resourceId: RESOURCE_ID, grantId: 'missing-grant' }
+    );
+    assert.equal(missingGrant.allowed, false);
+    assert.equal(missingGrant.reasonCode, 'GRANT_INVALID');
+
+    const wrongSubjectGrant = await hasCapability(
+      capabilityRepositories({
+        grant: approvalGrant({
+          requesterId: REQUESTER_ID,
+          authKind: 'SERVICE',
+          authFamily: 'SERVICE',
+          audience: 'service',
+          expiresAt: new Date(Date.now() + 60_000),
+        }),
+      }),
+      resourceService,
+      'grant.consume',
+      { resourceId: RESOURCE_ID, grantId: 'grant-1' }
+    );
+    assert.equal(wrongSubjectGrant.allowed, false);
+    assert.equal(wrongSubjectGrant.reasonCode, 'GRANT_SCOPE_MISMATCH');
+
+    const validSvcGrant = await hasCapability(
+      capabilityRepositories({
+        grant: approvalGrant({
+          requesterId: 'ci-worker',
+          authKind: 'SERVICE',
+          authFamily: 'SERVICE',
+          audience: 'service',
+          expiresAt: new Date(Date.now() + 60_000),
+        }),
+      }),
+      resourceService,
+      'grant.consume',
+      {
+        resourceId: RESOURCE_ID,
+        grantId: 'grant-1',
+        requiredAuthFamily: 'SERVICE',
+        requiredAudience: 'service',
+      }
+    );
+    assert.equal(validSvcGrant.allowed, true);
+    assert.equal(validSvcGrant.reasonCode, 'GRANT');
+
+    // 5. audit.export must enforce same-scope audit.*.read co-requirement
+    const exportWithoutRead = await hasCapability(
+      capabilityRepositories(),
+      resourceService,
+      'audit.export',
+      { resourceId: RESOURCE_ID }
+    );
+    assert.equal(exportWithoutRead.allowed, false);
+    assert.equal(exportWithoutRead.reasonCode, 'INSUFFICIENT_SCOPES');
+
+    const exportWithRead = await hasCapability(
+      capabilityRepositories(),
+      { ...resourceService, scopes: ['audit.export', 'audit.queue.read'] },
+      'audit.export',
+      { resourceId: RESOURCE_ID }
+    );
+    assert.equal(exportWithRead.allowed, true);
+    assert.equal(exportWithRead.reasonCode, 'SERVICE');
+
+    const unboundExportWithoutRead = await hasCapability(
+      capabilityRepositories(),
+      {
+        type: 'SERVICE',
+        id: 'svc-unbound',
+        subjectId: 'ci-unbound',
+        authKind: 'SERVICE',
+        scopes: ['audit.export'],
+      },
+      'audit.export',
+      { subjectId: 'ci-unbound' }
+    );
+    assert.equal(unboundExportWithoutRead.allowed, false);
+    assert.equal(unboundExportWithoutRead.reasonCode, 'INSUFFICIENT_SCOPES');
+  });
+
+  it('models WEB_SESSION and WEB_BEARER with purrmission-web audience and shared WEB grant family', async () => {
+    const webSession: Principal = {
+      type: 'WEB_SESSION',
+      id: 'sess-1',
+      subjectId: OWNER_ID,
+      actorDiscordId: OWNER_ID,
+      authKind: 'WEB_SESSION',
+    };
+    const webBearer: Principal = {
+      type: 'WEB_BEARER',
+      id: 'wb-1',
+      subjectId: OWNER_ID,
+      actorDiscordId: OWNER_ID,
+      authKind: 'WEB_BEARER',
+      audience: 'purrmission-web',
+    };
+    const wrongAudBearer: Principal = {
+      ...webBearer,
+      audience: 'cli',
+    };
+    const mismatchedActorSession: Principal = {
+      ...webSession,
+      actorDiscordId: REQUESTER_ID,
+    };
+
+    const ownerView = await hasCapability(capabilityRepositories(), webSession, 'project.view', {
+      projectId: PROJECT_ID,
+    });
+    assert.equal(ownerView.allowed, true);
+    assert.equal(ownerView.reasonCode, 'OWNER');
+
+    const bearerView = await hasCapability(capabilityRepositories(), webBearer, 'project.view', {
+      projectId: PROJECT_ID,
+    });
+    assert.equal(bearerView.allowed, true);
+    assert.equal(bearerView.reasonCode, 'OWNER');
+
+    const wrongAudResult = await hasCapability(
+      capabilityRepositories(),
+      wrongAudBearer,
+      'project.view',
+      { projectId: PROJECT_ID }
+    );
+    assert.equal(wrongAudResult.allowed, false);
+    assert.equal(wrongAudResult.reasonCode, 'WRONG_AUDIENCE');
+
+    const mismatchResult = await hasCapability(
+      capabilityRepositories(),
+      mismatchedActorSession,
+      'project.view',
+      { projectId: PROJECT_ID }
+    );
+    assert.equal(mismatchResult.allowed, false);
+    assert.equal(mismatchResult.reasonCode, 'AUTH_SUBJECT_MISMATCH');
+
+    // WEB_SESSION and child WEB_BEARER share the WEB authFamily for grant consumption
+    const webGrantConsume = await hasCapability(
+      capabilityRepositories({
+        grant: approvalGrant({
+          requesterId: OWNER_ID,
+          authKind: 'WEB_SESSION',
+          authFamily: 'WEB',
+          audience: 'purrmission-web',
+          expiresAt: new Date(Date.now() + 60_000),
+        }),
+      }),
+      webBearer,
+      'grant.consume',
+      {
+        resourceId: RESOURCE_ID,
+        grantId: 'grant-1',
+        requiredAuthFamily: 'WEB',
+        requiredAudience: 'purrmission-web',
+      }
+    );
+    assert.equal(webGrantConsume.allowed, true);
+    assert.equal(webGrantConsume.reasonCode, 'GRANT');
+  });
+});

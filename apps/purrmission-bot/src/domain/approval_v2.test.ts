@@ -707,5 +707,28 @@ describe('Approval Request V2, Immutable Grants, and Atomic Consumption (Issue #
       assert.equal(req1.request?.id, req2.request?.id);
       assert.equal(req1.request?.payloadDigest, req2.request?.payloadDigest);
     });
+
+    it('rejects missing principal and ignores spoofed context.requesterId', async () => {
+      await assert.rejects(
+        services.approval.createApprovalRequest({
+          resourceId: 'res-1',
+          context: { requesterId: 'spoofed-user' },
+          action: 'secret.value.read',
+          targetKey: 'api_key',
+        }),
+        /principal is required/i
+      );
+
+      const authenticated = createDiscordPrincipal('real-user');
+      const created = await services.approval.createApprovalRequest({
+        resourceId: 'res-1',
+        principal: authenticated,
+        context: { requesterId: 'spoofed-user' },
+        action: 'secret.value.read',
+        targetKey: 'api_key',
+      });
+      assert.equal(created.success, true);
+      assert.equal(created.request?.requesterId, 'real-user');
+    });
   });
 });
