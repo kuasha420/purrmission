@@ -11,24 +11,20 @@
   routing are recorded in the
   [2026-07-26 prerequisite conformance report](../reports/2026-07-26-prerequisite-conformance-report.md)
   and [#138](https://github.com/kuasha420/purrmission/pull/138)
-- Current execution checkpoint: Waves 1 through 7 are Verified and closed. All underlying
-  implementation lanes (#117, #118, #119, #120, #121, #122, #123, #127, #128, #129, #130) are
-  merged into `master` via clean merge commits; PR #162 rehabilitated CI, dependency security,
-  zero-warning linting, and populated `ApprovalRequest` upgrade staging at `1f330e95`. #124
-  (Cross-surface integration and regression conformance gate) is now **In review** with its
-  conformance handoff recorded in
-  [2026-12-20 Issue #124 conformance handoff](../reports/2026-12-20-issue-124-conformance-handoff.md).
-  #105's code path merged in #149, while its real offsite production rehearsal remains an open
-  rollout gate.
-- Last assessed: 2026-12-20
+- Current execution checkpoint: Waves 1 through 8 (#117–#124, #127–#130) and post-audit
+  remediation PRs (#162–#168) are **Verified and closed** on `master` at
+  `7de8813733803080654d79229c27641c696267d7` (GitHub Actions CI run `51595761189`: `success`;
+  622/622 tests passing; offline 13→22 upgrade rehearsal `PASS`). #126 (Independent holistic
+  conformance reassessment) returned unanimous **Go** from both independent zero-authorship
+  auditors; the final Go report and knowledgebase update PR is in review awaiting `@kuasha420`
+  approval before closing `#126` and `#116`. #105's real offsite production rehearsal remains an
+  open rollout gate blocking live production deployment.
+- Last assessed: 2026-12-24
 
-All implementation nodes across Waves 1 through 7 are complete, verified, and merged. #117 established
-the principal context and granular capability matrix; #118 and #119 provided signed audit v2 and
-metadata target versioning; #120 and #121 finalized TOTP custody/consent and HMAC credential lifecycles;
-#122 landed the Approval Request V2 and one-time grant state machine; #123 and #127 established outbox
-leases, SSRF webhooks, and the frozen DomainPorts substrate; #128 and #129 cut over Discord and Fastify
-HTTP endpoints; and #130 cut over the Pawthy CLI client.
-Wave 8 (#124) is now unlocked and ready to integrate cross-surface conformance and regression tests.
+All prerequisite implementation nodes across Waves 1 through 8 are complete, verified, and merged,
+and Wave 9 (#126) recorded **Go** at `7de8813733803080654d79229c27641c696267d7` in
+[2026-12-24 Prerequisite Conformance Report](../reports/2026-12-24-prerequisite-conformance-report.md).
+Production rollout remains explicitly gated on [#105](https://github.com/kuasha420/purrmission/issues/105).
 
 ## 1. Goal and authority
 
@@ -86,8 +82,8 @@ flowchart TD
   I128["#128<br/>Discord cutover<br/>Verified and closed"]
   I129["#129<br/>HTTP cutover<br/>Verified and closed"]
   I130["#130<br/>Pawthy cutover<br/>Verified and closed"]
-  I124["#124<br/>Integration and conformance gate<br/>Ready"]
-  I126["#126<br/>Independent knowledgebase reassessment"]
+  I124["#124<br/>Integration and conformance gate<br/>Verified and closed"]
+  I126["#126<br/>Independent knowledgebase reassessment<br/>Go report in review"]
   READY["Prerequisites complete and verified<br/>Ready to file dashboard phases"]
   NOGO["No-go<br/>Blocking remediation under #116"]
   I105["#105<br/>Offsite backup and restore track"]
@@ -146,21 +142,22 @@ incomplete at final reassessment, #126 must preserve an explicit production roll
 
 ### 3.1 Current wave ledger
 
-| Node(s) | Current state                                | Evidence / merge gate                                                                          |
-| ------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| #117    | Verified and closed at merge `a0144d46`      | Human and independent review complete; clean-master common and migration gates pass            |
-| #118    | Verified and closed at merge `4420664f`      | Human/automated review complete; clean-master common and populated migration gates pass        |
-| #119    | Verified and closed at merge `b4139782`      | Automated review complete; clean-master common and migration gates pass                        |
-| #120    | Verified and closed via PR #150              | TOTP custody/consent contracts, migration, and adapter cutover complete                        |
-| #121    | Verified and closed via PR #151              | Credential lifecycle, cutover migration, adapter, and post-merge gates pass                    |
-| #122    | Verified and closed via PR #153              | Approval Request V2 and grant issuance/consumption complete                                    |
-| #123    | Verified and closed via PR #155              | Outbox delivery leases and registered webhook destinations complete                            |
-| #127    | Verified and closed via PR #156              | Shared DomainPorts boundary & transaction substrate complete                                   |
-| #128    | Verified and closed via PR #157              | Discord slash command layer cutover to DomainPorts complete                                    |
-| #129    | Verified and closed via PR #158              | Fastify HTTP routes cut over to DomainPorts with typed principal & reveal semantics            |
-| #130    | Verified and closed via PR #159              | Pawthy CLI cutover to DomainPorts, POST reveal, bounded polling, token commands                |
-| #124    | In review                                    | Cross-surface legacy cleanup, real-SQLite conformance suite, and handoff report (`2026-12-20`) |
-| #105    | Implementation merged; rollout evidence open | #149 merged; real offsite upload/download/isolated restore still blocks production rollout     |
+| Node(s) | Current state                                | Evidence / merge gate                                                                                    |
+| ------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| #117    | Verified and closed at merge `a0144d46`      | Human and independent review complete; clean-master common and migration gates pass                      |
+| #118    | Verified and closed at merge `4420664f`      | Human/automated review complete; clean-master common and populated migration gates pass                  |
+| #119    | Verified and closed at merge `b4139782`      | Automated review complete; clean-master common and migration gates pass                                  |
+| #120    | Verified and closed via PR #150              | TOTP custody/consent contracts, migration, and adapter cutover complete                                  |
+| #121    | Verified and closed via PR #151              | Credential lifecycle, cutover migration, adapter, and post-merge gates pass                              |
+| #122    | Verified and closed via PR #153              | Approval Request V2 and grant issuance/consumption complete                                              |
+| #123    | Verified and closed via PR #155              | Outbox delivery leases and registered webhook destinations complete                                      |
+| #127    | Verified and closed via PR #156              | Shared DomainPorts boundary & transaction substrate complete                                             |
+| #128    | Verified and closed via PR #157              | Discord slash command layer cutover to DomainPorts complete                                              |
+| #129    | Verified and closed via PR #158              | Fastify HTTP routes cut over to DomainPorts with typed principal & reveal semantics                      |
+| #130    | Verified and closed via PR #159              | Pawthy CLI cutover to DomainPorts, POST reveal, bounded polling, token commands                          |
+| #124    | Verified and closed at `7de88137`            | PRs #163–#168 merged; CI run `51595761189` `success`; 622/622 tests; offline 13→22 rehearsal `PASS`      |
+| #126    | Go report in review at `7de88137`            | Unanimous independent Part 1 & Part 2 audit `GO`; final PR awaiting `@kuasha420` approval before closing |
+| #105    | Implementation merged; rollout evidence open | #149 merged; real offsite upload/download/isolated restore still blocks production rollout               |
 
 Research, threat modeling, test design, and file-collision planning may begin one wave early.
 Production implementation must not merge before every native blocker is **Verified** and closed.
