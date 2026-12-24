@@ -81,7 +81,9 @@ type SafeAuditPayload = Partial<
     | 'error'
     | 'purpose'
     | 'rotatedFromSessionId'
-    | 'revokedBearerCount',
+    | 'revokedBearerCount'
+    | 'newOwnerId'
+    | 'mode',
     SafePayloadValue
   >
 >;
@@ -115,6 +117,7 @@ export const AUDIT_EVENT_CATALOG = {
   PROJECT_CREATE: 'PROJECT_MEMBERSHIP',
   PROJECT_UPDATE: 'PROJECT_MEMBERSHIP',
   PROJECT_DELETE: 'PROJECT_MEMBERSHIP',
+  PROJECT_TRANSFER: 'PROJECT_MEMBERSHIP',
   PROJECT_MEMBER_ADD: 'PROJECT_MEMBERSHIP',
   PROJECT_MEMBER_REMOVE: 'PROJECT_MEMBERSHIP',
   ENVIRONMENT_CREATE: 'RESOURCE_CONFIGURATION',
@@ -142,6 +145,7 @@ export const AUDIT_EVENT_CATALOG = {
   TOTP_UNLINK: 'TOTP_LIFECYCLE',
   TOTP_ACCOUNT_CREATE: 'TOTP_LIFECYCLE',
   TOTP_ACCOUNT_UPDATE: 'TOTP_LIFECYCLE',
+  TOTP_ACCOUNT_DELETE: 'TOTP_LIFECYCLE',
   TOTP_CODE_REVEAL: 'TOTP_LIFECYCLE',
   TOTP_PERSONAL_CODE_REVEAL: 'TOTP_LIFECYCLE',
   TOTP_RECOVERY_REVEAL: 'TOTP_LIFECYCLE',
@@ -195,13 +199,14 @@ const PAYLOAD_FIELDS_BY_EVENT = {
   PROJECT_CREATE: NONE,
   PROJECT_UPDATE: NONE,
   PROJECT_DELETE: NONE,
+  PROJECT_TRANSFER: keys('newOwnerId'),
   PROJECT_MEMBER_ADD: keys('memberUserId', 'role', 'guardianId'),
   PROJECT_MEMBER_REMOVE: keys('memberUserId'),
   ENVIRONMENT_CREATE: keys('slug'),
   ENVIRONMENT_UPDATE: keys('slug'),
   ENVIRONMENT_DELETE: NONE,
   RESOURCE_CREATE: NONE,
-  RESOURCE_UPDATE: keys('guardianId', 'memberUserId'),
+  RESOURCE_UPDATE: keys('guardianId', 'memberUserId', 'name', 'mode'),
   RESOURCE_DELETE: NONE,
   CALLBACK_REGISTER: keys('destinationId', 'name', 'url', 'status'),
   CALLBACK_VERIFY: keys('destinationId', 'status', 'error'),
@@ -222,6 +227,7 @@ const PAYLOAD_FIELDS_BY_EVENT = {
   TOTP_UNLINK: keys('totpAccountId'),
   TOTP_ACCOUNT_CREATE: keys('accountName', 'issuerPresent'),
   TOTP_ACCOUNT_UPDATE: keys('accountName', 'backupKeyConfigured'),
+  TOTP_ACCOUNT_DELETE: keys('accountName'),
   TOTP_CODE_REVEAL: keys('totpAccountId'),
   TOTP_PERSONAL_CODE_REVEAL: keys('totpAccountId'),
   TOTP_RECOVERY_REVEAL: keys('totpAccountId'),

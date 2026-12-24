@@ -128,6 +128,10 @@ export function createAuthenticateHook(services: Services) {
 
 export type AuthenticateHook = ReturnType<typeof createAuthenticateHook>;
 
+export function isWebPrincipal(principal: Principal | undefined): boolean {
+  return principal?.type === 'WEB_SESSION' || principal?.type === 'WEB_BEARER';
+}
+
 /**
  * Verifies that the authenticated principal completed an OAuth ceremony within the
  * configured recent-auth window (default: 5 minutes, KB §7.4).
@@ -144,6 +148,20 @@ export function requireRecentAuth(
   const elapsedMs = now.getTime() - principal.recentAuthAt.getTime();
   if (elapsedMs < 0 || elapsedMs > windowMs) {
     throw new RecentAuthRequiredError();
+  }
+}
+
+/**
+ * Enforces the 5-minute recent-auth condition for web principals (`WEB_SESSION` and `WEB_BEARER`)
+ * while preserving CLI (`PAWTHY_TOKEN`) compatibility.
+ */
+export function requireRecentAuthForWeb(
+  req: FastifyRequest,
+  windowMs: number = RECENT_AUTH_WINDOW_SECONDS * 1000,
+  now: Date = new Date()
+): void {
+  if (isWebPrincipal(req.principal)) {
+    requireRecentAuth(req, windowMs, now);
   }
 }
 

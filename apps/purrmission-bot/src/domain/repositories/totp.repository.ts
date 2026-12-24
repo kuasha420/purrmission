@@ -2,6 +2,7 @@ import { type PrismaClient, Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { decryptValue, encryptValue } from '../../infra/crypto.js';
 import { logger } from '../../logging/logger.js';
+import { DuplicateError } from '../errors.js';
 import type {
   TOTPAccount,
   TOTPAccountMetadata,
@@ -19,6 +20,11 @@ export interface TOTPRepository {
     tx?: Prisma.TransactionClient
   ): Promise<TOTPAccount>;
   update(account: TOTPAccount, tx?: Prisma.TransactionClient): Promise<TOTPAccount>;
+  updateMetadata(
+    id: string,
+    data: { accountName?: string; issuer?: string | null },
+    tx?: Prisma.TransactionClient
+  ): Promise<TOTPAccountMetadata>;
   updateBackupKey(
     id: string,
     backupKey: string,
@@ -140,18 +146,30 @@ export class PrismaTOTPRepository implements TOTPRepository {
       'creation'
     );
 
-    const created = await client.tOTPAccount.create({
-      data: {
-        ownerDiscordUserId: account.ownerDiscordUserId,
-        accountName: account.accountName,
-        secret: encryptedSecret,
-        issuer: account.issuer ?? null,
-        backupKey: encryptedBackupKey,
-        version: randomUUID(),
-      },
-    });
+    try {
+      const created = await client.tOTPAccount.create({
+        data: {
+          ownerDiscordUserId: account.ownerDiscordUserId,
+          accountName: account.accountName,
+          secret: encryptedSecret,
+          issuer: account.issuer ?? null,
+          backupKey: encryptedBackupKey,
+          version: randomUUID(),
+        },
+      });
 
-    return this.mapPrismaToDomain(created);
+      return this.mapPrismaToDomain(created);
+    } catch (error: unknown) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'code' in error &&
+        (error as { code: string }).code === 'P2002'
+      ) {
+        throw new DuplicateError(`TOTP account "${account.accountName}" already exists.`);
+      }
+      throw error;
+    }
   }
 
   async update(account: TOTPAccount, tx?: Prisma.TransactionClient): Promise<TOTPAccount> {
@@ -187,6 +205,53 @@ export class PrismaTOTPRepository implements TOTPRepository {
     }
 
     return this.mapPrismaToDomain(updated);
+  }
+
+  async updateMetadata(
+    id: string,
+    data: { accountName?: string; issuer?: string | null },
+    tx?: Prisma.TransactionClient
+  ): Promise<TOTPAccountMetadata> {
+    const client = tx || this.prisma;
+    try {
+      const updated = await client.tOTPAccount.update({
+        where: { id },
+        data: {
+          ...(data.accountName !== undefined ? { accountName: data.accountName } : {}),
+          ...(data.issuer !== undefined ? { issuer: data.issuer } : {}),
+          version: randomUUID(),
+        },
+        select: {
+          id: true,
+          ownerDiscordUserId: true,
+          accountName: true,
+          issuer: true,
+          version: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+      const linkedResource = await client.resource.findUnique({
+        where: { totpAccountId: id },
+      });
+      if (linkedResource) {
+        await client.resource.update({
+          where: { id: linkedResource.id },
+          data: { version: randomUUID() },
+        });
+      }
+      return updated;
+    } catch (error: unknown) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'code' in error &&
+        (error as { code: string }).code === 'P2002'
+      ) {
+        throw new DuplicateError(`TOTP account "${data.accountName ?? ''}" already exists.`);
+      }
+      throw error;
+    }
   }
 
   async updateBackupKey(

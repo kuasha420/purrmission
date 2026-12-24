@@ -13,6 +13,13 @@ import type {
 
 export interface ProjectRepository {
   createProject(input: CreateProjectInput, tx?: Prisma.TransactionClient): Promise<Project>;
+  updateProject(
+    id: string,
+    data: { name?: string; description?: string | null },
+    tx?: Prisma.TransactionClient
+  ): Promise<Project>;
+  deleteProject(id: string, tx?: Prisma.TransactionClient): Promise<void>;
+  transferProject(id: string, newOwnerId: string, tx?: Prisma.TransactionClient): Promise<Project>;
   findById(id: string): Promise<Project | null>;
   listProjectsByOwner(ownerId: string): Promise<Project[]>;
 
@@ -20,12 +27,25 @@ export interface ProjectRepository {
     input: CreateEnvironmentInput,
     tx?: Prisma.TransactionClient
   ): Promise<Environment>;
+  updateEnvironment(
+    projectId: string,
+    envId: string,
+    data: { name?: string; slug?: string },
+    tx?: Prisma.TransactionClient
+  ): Promise<Environment>;
+  deleteEnvironment(projectId: string, envId: string, tx?: Prisma.TransactionClient): Promise<void>;
   listEnvironments(projectId: string): Promise<Environment[]>;
   findEnvironment(projectId: string, slug: string): Promise<Environment | null>;
   getEnvironmentById(projectId: string, envId: string): Promise<Environment | null>;
   findEnvironmentByResourceId(resourceId: string): Promise<Environment | null>;
 
   addMember(input: CreateProjectMemberInput, tx?: Prisma.TransactionClient): Promise<ProjectMember>;
+  updateMemberRole(
+    projectId: string,
+    userId: string,
+    role: ProjectMemberRole,
+    tx?: Prisma.TransactionClient
+  ): Promise<ProjectMember | null>;
   removeMember(projectId: string, userId: string, tx?: Prisma.TransactionClient): Promise<void>;
   getMemberRole(projectId: string, userId: string): Promise<ProjectMemberRole | null>;
   listMembers(projectId: string): Promise<ProjectMember[]>;
@@ -49,6 +69,67 @@ export class PrismaProjectRepository implements ProjectRepository {
         name: input.name,
         description: input.description ?? null,
         ownerId: input.ownerId,
+        policyVersion: randomUUID(),
+      },
+    });
+    return {
+      ...project,
+      description: project.description ?? null,
+      policyVersion: project.policyVersion,
+    };
+  }
+
+  async updateProject(
+    id: string,
+    data: { name?: string; description?: string | null },
+    tx?: Prisma.TransactionClient
+  ): Promise<Project> {
+    const client = tx || this.prisma;
+    const project = await client.project.update({
+      where: { id },
+      data: {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.description !== undefined ? { description: data.description } : {}),
+      },
+    });
+    return {
+      ...project,
+      description: project.description ?? null,
+      policyVersion: project.policyVersion,
+    };
+  }
+
+  async deleteProject(id: string, tx?: Prisma.TransactionClient): Promise<void> {
+    const client = tx || this.prisma;
+    try {
+      await client.project.delete({ where: { id } });
+    } catch (error: unknown) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'code' in error &&
+        (error as { code: string }).code === 'P2025'
+      ) {
+        return;
+      }
+      throw error;
+    }
+  }
+
+  async transferProject(
+    id: string,
+    newOwnerId: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<Project> {
+    const client = tx || this.prisma;
+    // Remove any existing member row for the new owner since ownership is canonical.
+    await client.projectMember.deleteMany({
+      where: { projectId: id, userId: newOwnerId },
+    });
+    const project = await client.project.update({
+      where: { id },
+      data: {
+        ownerId: newOwnerId,
         policyVersion: randomUUID(),
       },
     });
@@ -112,6 +193,57 @@ export class PrismaProjectRepository implements ProjectRepository {
       }
       throw error;
     }
+  }
+
+  async updateEnvironment(
+    projectId: string,
+    envId: string,
+    data: { name?: string; slug?: string },
+    tx?: Prisma.TransactionClient
+  ): Promise<Environment> {
+    const client = tx || this.prisma;
+    try {
+      const existing = await client.environment.findFirst({
+        where: { id: envId, projectId },
+      });
+      if (!existing) {
+        throw new Error(`Environment not found: ${envId}`);
+      }
+      const env = await client.environment.update({
+        where: { id: envId },
+        data: {
+          ...(data.name !== undefined ? { name: data.name } : {}),
+          ...(data.slug !== undefined ? { slug: data.slug } : {}),
+        },
+      });
+      return {
+        ...env,
+        resourceId: env.resourceId ?? undefined,
+      };
+    } catch (error: unknown) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'code' in error &&
+        (error as { code: string }).code === 'P2002'
+      ) {
+        throw new DuplicateError(
+          `Environment with slug "${data.slug ?? ''}" already exists in this project.`
+        );
+      }
+      throw error;
+    }
+  }
+
+  async deleteEnvironment(
+    projectId: string,
+    envId: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<void> {
+    const client = tx || this.prisma;
+    await client.environment.deleteMany({
+      where: { id: envId, projectId },
+    });
   }
 
   async listEnvironments(projectId: string): Promise<Environment[]> {
@@ -194,6 +326,39 @@ export class PrismaProjectRepository implements ProjectRepository {
           data: { policyVersion: randomUUID() },
         });
         return { ...member, role: member.role as ProjectMemberRole };
+      }
+      throw error;
+    }
+  }
+
+  async updateMemberRole(
+    projectId: string,
+    userId: string,
+    role: ProjectMemberRole,
+    tx?: Prisma.TransactionClient
+  ): Promise<ProjectMember | null> {
+    const client = tx || this.prisma;
+    try {
+      const member = await client.projectMember.update({
+        where: { projectId_userId: { projectId, userId } },
+        data: { role },
+      });
+      await client.project.update({
+        where: { id: projectId },
+        data: { policyVersion: randomUUID() },
+      });
+      return {
+        ...member,
+        role: member.role as ProjectMemberRole,
+      };
+    } catch (error: unknown) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'code' in error &&
+        (error as { code: string }).code === 'P2025'
+      ) {
+        return null;
       }
       throw error;
     }

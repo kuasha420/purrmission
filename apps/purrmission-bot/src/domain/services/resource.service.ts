@@ -5,7 +5,9 @@ import type { ServiceDependencies } from './types.js';
 import crypto from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import type {
+  ApprovalMode,
   Resource,
+  ResourceMetadata,
   Guardian,
   TOTPAccount,
   TOTPAccountMetadata,
@@ -21,6 +23,7 @@ import type {
 } from '../models.js';
 import { logger } from '../../logging/logger.js';
 import { AuditService } from '../audit.js';
+import { ConflictError, ForbiddenError, NotFoundError } from '../errors.js';
 import { getEffectiveGuardians, hasCapability } from '../policy.js';
 import { createDiscordPrincipal } from '../principal.js';
 import { computeKeyedDigestRecord } from '../crypto.js';
@@ -56,6 +59,265 @@ export class ResourceService {
    */
   async getResource(id: string): Promise<Resource | null> {
     return this.deps.repositories.resources.findById(id);
+  }
+
+  /**
+   * Get value-free resource metadata by ID.
+   */
+  async getResourceMetadata(id: string): Promise<ResourceMetadata | null> {
+    return this.deps.repositories.resources.findMetadataById(id);
+  }
+
+  /**
+   * Update a resource's name or approval mode with atomic audit logging.
+   */
+  async updateResource(
+    resourceId: string,
+    data: { name?: string; mode?: ApprovalMode },
+    principal: Principal
+  ): Promise<Resource> {
+    const { repositories } = this.deps;
+    const existing = await repositories.resources.findMetadataById(resourceId);
+    if (!existing) {
+      throw new NotFoundError('Resource not found');
+    }
+    const decision = await hasCapability(repositories, principal, 'resource.policy.manage', {
+      resourceId,
+    });
+    if (!decision.allowed) {
+      const viewDecision = await hasCapability(repositories, principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
+      throw new ForbiddenError(decision.safeExplanation);
+    }
+
+    return this.runTransaction(async (tx) => {
+      const updated = await repositories.resources.update(resourceId, data, tx);
+      await this.audit.log(
+        {
+          eventFamily: 'RESOURCE_CONFIGURATION',
+          eventType: 'RESOURCE_UPDATE',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'resource.policy.manage',
+          outcomeCode: 'SUCCESS',
+          capability: 'resource.policy.manage',
+          decisionCode: 'ALLOW',
+          reasonCode: decision.reasonCode,
+          authoritySources: decision.authoritySources,
+          targetType: 'RESOURCE',
+          targetId: resourceId,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          resourceId,
+          payload: {
+            ...(data.name !== undefined ? { name: data.name } : {}),
+            ...(data.mode !== undefined ? { mode: data.mode } : {}),
+          },
+        },
+        tx
+      );
+      return updated;
+    });
+  }
+
+  /**
+   * Delete a standalone resource atomically, revoking its credentials and logging audit.
+   */
+  async deleteResource(resourceId: string, principal: Principal): Promise<void> {
+    const { repositories } = this.deps;
+    const existing = await repositories.resources.findMetadataById(resourceId);
+    if (!existing) {
+      throw new NotFoundError('Resource not found');
+    }
+    const decision = await hasCapability(repositories, principal, 'resource.delete', {
+      resourceId,
+    });
+    if (!decision.allowed) {
+      const viewDecision = await hasCapability(repositories, principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
+      throw new ForbiddenError(decision.safeExplanation);
+    }
+
+    const linkedEnv = await repositories.projects.findEnvironmentByResourceId(resourceId);
+    if (linkedEnv) {
+      throw new ConflictError(
+        'Cannot delete a resource linked to a project environment; delete the environment instead.'
+      );
+    }
+
+    await this.runTransaction(async (tx) => {
+      await repositories.credentials.revokeByTarget('RESOURCE', resourceId, 'Resource deleted', tx);
+      await repositories.resources.delete(resourceId, tx);
+      await this.audit.log(
+        {
+          eventFamily: 'RESOURCE_CONFIGURATION',
+          eventType: 'RESOURCE_DELETE',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'resource.delete',
+          outcomeCode: 'SUCCESS',
+          capability: 'resource.delete',
+          decisionCode: 'ALLOW',
+          reasonCode: decision.reasonCode,
+          authoritySources: decision.authoritySources,
+          targetType: 'RESOURCE',
+          targetId: resourceId,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          resourceId,
+          payload: {},
+        },
+        tx
+      );
+    });
+  }
+
+  /**
+   * Find a specific explicit Guardian row for a resource and user.
+   */
+  async getGuardianAssignment(resourceId: string, discordUserId: string): Promise<Guardian | null> {
+    return this.deps.repositories.guardians.findByResourceAndUser(resourceId, discordUserId);
+  }
+
+  /**
+   * Principal-aware addGuardian for HTTP/web/CLI adapters.
+   */
+  async addGuardianWithPrincipal(
+    resourceId: string,
+    discordUserId: string,
+    principal: Principal
+  ): Promise<Guardian> {
+    const { repositories } = this.deps;
+    const resource = await repositories.resources.findMetadataById(resourceId);
+    if (!resource) {
+      throw new NotFoundError('Resource not found');
+    }
+    const decision = await hasCapability(repositories, principal, 'guardian.manage', {
+      resourceId,
+    });
+    if (!decision.allowed) {
+      const viewDecision = await hasCapability(repositories, principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
+      throw new ForbiddenError(decision.safeExplanation);
+    }
+
+    const existing = await repositories.guardians.findByResourceAndUser(resourceId, discordUserId);
+    if (existing) {
+      throw new ConflictError('User is already a guardian for this resource.');
+    }
+
+    return this.runTransaction(async (tx) => {
+      const created = await repositories.guardians.add(
+        {
+          id: crypto.randomUUID(),
+          resourceId,
+          discordUserId,
+          role: 'GUARDIAN',
+        },
+        tx
+      );
+      await this.audit.log(
+        {
+          eventFamily: 'RESOURCE_CONFIGURATION',
+          eventType: 'RESOURCE_UPDATE',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'resource.guardian.add',
+          outcomeCode: 'SUCCESS',
+          capability: 'guardian.manage',
+          decisionCode: decision.decisionCode,
+          reasonCode: decision.reasonCode,
+          authoritySources: decision.authoritySources,
+          targetType: 'RESOURCE',
+          targetId: resourceId,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          resourceId,
+          payload: { guardianId: created.id, memberUserId: discordUserId },
+        },
+        tx
+      );
+      return created;
+    });
+  }
+
+  /**
+   * Principal-aware removeGuardian for HTTP/web/CLI adapters.
+   */
+  async removeGuardianWithPrincipal(
+    resourceId: string,
+    principal: Principal,
+    targetUserId: string
+  ): Promise<void> {
+    const { repositories } = this.deps;
+    const resource = await repositories.resources.findMetadataById(resourceId);
+    if (!resource) {
+      throw new NotFoundError('Resource not found');
+    }
+    const decision = await hasCapability(repositories, principal, 'guardian.manage', {
+      resourceId,
+    });
+    if (!decision.allowed) {
+      const viewDecision = await hasCapability(repositories, principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
+      throw new ForbiddenError(decision.safeExplanation);
+    }
+
+    const targetGuardian = await repositories.guardians.findByResourceAndUser(
+      resourceId,
+      targetUserId
+    );
+    if (!targetGuardian) {
+      throw new NotFoundError('Guardian assignment not found.');
+    }
+    if (targetGuardian.role === 'OWNER') {
+      throw new ConflictError('Cannot remove the resource owner.');
+    }
+
+    await this.runTransaction(async (tx) => {
+      await repositories.guardians.remove(resourceId, targetUserId, tx);
+      await this.audit.log(
+        {
+          eventFamily: 'RESOURCE_CONFIGURATION',
+          eventType: 'RESOURCE_UPDATE',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'resource.guardian.remove',
+          outcomeCode: 'SUCCESS',
+          capability: 'guardian.manage',
+          decisionCode: decision.decisionCode,
+          reasonCode: decision.reasonCode,
+          authoritySources: decision.authoritySources,
+          targetType: 'RESOURCE',
+          targetId: resourceId,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          resourceId,
+          payload: { memberUserId: targetUserId },
+        },
+        tx
+      );
+    });
   }
 
   /**
@@ -480,6 +742,25 @@ export class ResourceService {
     principal: Principal
   ): Promise<TOTPAccount> {
     return this.totp.createTOTPAccount(input, principal);
+  }
+
+  async getTOTPAccountMetadata(
+    totpAccountId: string,
+    principal: Principal
+  ): Promise<TOTPAccountMetadata | null> {
+    return this.totp.getTOTPAccountMetadata(totpAccountId, principal);
+  }
+
+  async updateTOTPAccountMetadata(
+    totpAccountId: string,
+    data: { accountName?: string; issuer?: string | null },
+    principal: Principal
+  ): Promise<TOTPAccountMetadata> {
+    return this.totp.updateTOTPAccountMetadata(totpAccountId, data, principal);
+  }
+
+  async deleteTOTPAccount(totpAccountId: string, principal: Principal): Promise<void> {
+    return this.totp.deleteTOTPAccount(totpAccountId, principal);
   }
 
   async updateTOTPAccount(account: TOTPAccount, principal: Principal): Promise<TOTPAccount> {

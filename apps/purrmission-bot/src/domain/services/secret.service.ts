@@ -11,7 +11,7 @@ import {
   ConflictError,
 } from '../errors.js';
 import { hasCapability } from '../policy.js';
-import { authFamilyForPrincipal } from '../principal.js';
+import { audienceForPrincipal, authFamilyForPrincipal } from '../principal.js';
 import { resolveTargetVersions } from '../target_versions.js';
 import { correlationStorage } from '../../logging/correlationContext.js';
 
@@ -186,7 +186,7 @@ export class SecretService {
       if (!versions) return null;
 
       const authFamily = authFamilyForPrincipal(principal);
-      const audience = principal.audience || 'purrmission-bot';
+      const audience = audienceForPrincipal(principal);
 
       try {
         await this.runTransaction(async (tx) => {

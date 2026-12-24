@@ -63,6 +63,12 @@ This file adds a Codex-native entrypoint for the repository. The older `.agents/
 - `pnpm mcp:sync` resolves `mcp.json`, optional `mcp.local.json`, and the repo-root `.env` into Codex's native `command` / `args` / `cwd` / `env` config format.
 - `scripts/sync-mcp.cjs` remains the sync path for Claude Desktop, VS Code, and Antigravity-style configs.
 
+## Browser Support Policy
+
+- Target **evergreen browsers** only (latest stable Chrome, Edge, Firefox, and Safari).
+- **Zero polyfills**: do not add legacy browser polyfills, shims, or transpilation targets for obsolete engines.
+- Use **progressive enhancement** via CSS `@supports` rules and runtime feature guards for newer web platform capabilities (e.g. View Transitions, Popover API, `<dialog closedby>`).
+
 <!-- Added by AGYIS-HARNESS -->
 
 <!-- SPDX-License-Identifier: MIT -->

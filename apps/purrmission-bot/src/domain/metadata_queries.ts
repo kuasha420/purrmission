@@ -41,6 +41,17 @@ export interface RequestMetadataQuery extends MetadataQuery {
   scope?: 'all' | 'own' | 'queue';
 }
 
+export interface SecretMetadataQuery extends MetadataQuery {
+  projectId?: string;
+  environmentId?: string;
+  resourceId?: string;
+}
+
+export interface TOTPMetadataQuery extends MetadataQuery {
+  scope?: 'PERSONAL' | 'LINKED';
+  resourceId?: string;
+}
+
 export interface MetadataPage<T> {
   items: T[];
   nextCursor: string | null;
@@ -974,6 +985,31 @@ export class MetadataQueryService {
     }
   }
 
+  async evaluateObjectCapabilities(
+    principal: Principal,
+    kind: MetadataKind,
+    context: MetadataCapabilityContext
+  ): Promise<ExactCapabilitySummaryDTO> {
+    metadataAuthorizationSubject(principal);
+    const target = expectedPolicyTarget(context);
+    const decisions: CapabilityDecisionDTO[] = [];
+    for (const capability of METADATA_CAPABILITY_SUMMARY_CONTRACT[kind]) {
+      const result = await this.evaluate(principal, capability, context);
+      validateEvaluationResult(result, capability, target);
+      decisions.push({
+        capability,
+        allowed: result.allowed,
+        decisionCode: result.decisionCode,
+        reasonCode: result.reasonCode,
+        authoritySources: [...result.authoritySources],
+        safeExplanation: result.safeExplanation,
+        ...(result.approvalRequestId ? { approvalRequestId: result.approvalRequestId } : {}),
+        ...(result.grantId ? { grantId: result.grantId } : {}),
+      });
+    }
+    return { target, decisions };
+  }
+
   async listProjects(
     principal: Principal,
     query: MetadataQuery = {}
@@ -1094,7 +1130,7 @@ export class MetadataQueryService {
 
   async listSecrets(
     principal: Principal,
-    query: MetadataQuery = {}
+    query: SecretMetadataQuery = {}
   ): Promise<MetadataPage<SecretMetadataDTO>> {
     const normalized = normalizeQuery('SECRET', query);
     const subjectId = metadataAuthorizationSubject(principal);
@@ -1103,8 +1139,14 @@ export class MetadataQueryService {
       (criteria) => this.source.listSecretCandidates(subjectId, criteria),
       (record: SecretMetadataRecord) => record.id,
       (record) => record.key,
-      (record) =>
-        authorizeRecord(
+      (record) => {
+        if (query.projectId && record.projectId !== query.projectId) return Promise.resolve(null);
+        if (query.environmentId && record.environmentId !== query.environmentId) {
+          return Promise.resolve(null);
+        }
+        if (query.resourceId && record.resourceId !== query.resourceId)
+          return Promise.resolve(null);
+        return authorizeRecord(
           principal,
           'SECRET',
           record,
@@ -1117,7 +1159,8 @@ export class MetadataQueryService {
             targetVersion: record.version,
           },
           this.evaluate
-        )
+        );
+      }
     );
     return paginate(
       'SECRET',
@@ -1142,7 +1185,7 @@ export class MetadataQueryService {
 
   async listTOTPAccounts(
     principal: Principal,
-    query: MetadataQuery = {}
+    query: TOTPMetadataQuery = {}
   ): Promise<MetadataPage<TOTPMetadataDTO>> {
     const normalized = normalizeQuery('TOTP_ACCOUNT', query);
     const subjectId = metadataAuthorizationSubject(principal);
@@ -1156,6 +1199,10 @@ export class MetadataQueryService {
       (record: TOTPMetadataRecord) => (record.scope === 'LINKED' ? record.resourceId : record.id),
       (record) => (record.scope === 'LINKED' ? record.resourceId : record.id),
       async (record) => {
+        if (query.scope && record.scope !== query.scope) return null;
+        if (query.resourceId) {
+          if (record.scope !== 'LINKED' || record.resourceId !== query.resourceId) return null;
+        }
         const accountAuthorization = await authorizeRecord(
           principal,
           'TOTP_ACCOUNT',

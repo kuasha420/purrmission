@@ -15,6 +15,12 @@ export interface CredentialRepository {
     tx?: Prisma.TransactionClient
   ): Promise<void>;
   revoke(id: string, reason: string, tx?: Prisma.TransactionClient): Promise<void>;
+  revokeByTarget(
+    targetType: string,
+    targetId: string,
+    reason: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<number>;
   updateLastUsed(id: string, tx?: Prisma.TransactionClient): Promise<void>;
 }
 
@@ -81,6 +87,20 @@ export class PrismaCredentialRepository implements CredentialRepository {
       where: { id },
       data: { revokedAt: new Date(), revokedReason: reason, version: randomUUID() },
     });
+  }
+
+  async revokeByTarget(
+    targetType: string,
+    targetId: string,
+    reason: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<number> {
+    const client = tx || this.prisma;
+    const result = await client.credential.updateMany({
+      where: { targetType, targetId, revokedAt: null },
+      data: { revokedAt: new Date(), revokedReason: reason, version: randomUUID() },
+    });
+    return result.count;
   }
 
   async updateLastUsed(id: string, tx?: Prisma.TransactionClient): Promise<void> {
