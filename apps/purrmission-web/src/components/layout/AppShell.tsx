@@ -60,25 +60,41 @@ export function AppShell() {
     };
 
     // Fallback backdrop click dismissal for browsers without native closedby="any".
+    // Require both pointerdown and pointerup outside the drawer so text-selection drags never dismiss it.
+    let pressedOutside = false;
+    const isOutsideDrawer = (event: PointerEvent): boolean => {
+      const rect = dialog.getBoundingClientRect();
+      return (
+        event.clientX < rect.left ||
+        event.clientX > rect.right ||
+        event.clientY < rect.top ||
+        event.clientY > rect.bottom
+      );
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype) {
+        return;
+      }
+      pressedOutside = isOutsideDrawer(event);
+    };
+
     const handlePointerUp = (event: PointerEvent) => {
       if (typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype) {
         return;
       }
-      const rect = dialog.getBoundingClientRect();
-      const outside =
-        event.clientX < rect.left ||
-        event.clientX > rect.right ||
-        event.clientY < rect.top ||
-        event.clientY > rect.bottom;
-      if (outside && dialog.open) {
+      if (pressedOutside && isOutsideDrawer(event) && dialog.open) {
         dialog.close();
       }
+      pressedOutside = false;
     };
 
     dialog.addEventListener('close', handleClose);
+    dialog.addEventListener('pointerdown', handlePointerDown);
     dialog.addEventListener('pointerup', handlePointerUp);
     return () => {
       dialog.removeEventListener('close', handleClose);
+      dialog.removeEventListener('pointerdown', handlePointerDown);
       dialog.removeEventListener('pointerup', handlePointerUp);
       releaseDrawerModalRef.current?.();
       releaseDrawerModalRef.current = null;

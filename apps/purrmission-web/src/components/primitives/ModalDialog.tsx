@@ -39,6 +39,7 @@ export function ModalDialog({
 }: ModalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const releaseModalRef = useRef<(() => void) | null>(null);
+  const explicitCloseRequestedRef = useRef(false);
   const titleId = useId();
   const onCloseRef = useRef(onClose);
   const onCancelRef = useRef(onCancel);
@@ -80,10 +81,14 @@ export function ModalDialog({
     };
 
     const handleCancel = (event: Event) => {
-      if (closedBy === 'none') {
+      onCancelRef.current?.(event);
+      // Only emulate closedby="none" on Esc for browsers lacking native HTMLDialogElement.closedBy,
+      // and never block an explicit Close button request unless onCancel prevented it.
+      const nativeClosedBySupported =
+        typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype;
+      if (closedBy === 'none' && !nativeClosedBySupported && !explicitCloseRequestedRef.current) {
         event.preventDefault();
       }
-      onCancelRef.current?.(event);
     };
 
     dialog.addEventListener('close', handleClose);
@@ -124,9 +129,23 @@ export function ModalDialog({
   const handleExplicitClose = () => {
     const dialog = dialogRef.current;
     if (!dialog || !dialog.open) return;
-    if (closedBy === 'none' && typeof dialog.requestClose === 'function') {
-      dialog.requestClose('cancel');
-      return;
+    if (closedBy === 'none') {
+      if (typeof dialog.requestClose === 'function') {
+        explicitCloseRequestedRef.current = true;
+        try {
+          dialog.requestClose('cancel');
+        } finally {
+          explicitCloseRequestedRef.current = false;
+        }
+        return;
+      }
+      if (onCancelRef.current) {
+        const cancelEvent = new Event('cancel', { cancelable: true });
+        onCancelRef.current(cancelEvent);
+        if (cancelEvent.defaultPrevented) {
+          return;
+        }
+      }
     }
     dialog.close('cancel');
   };
