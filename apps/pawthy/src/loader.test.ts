@@ -163,6 +163,23 @@ describe('Modular Environment Loader', () => {
       });
     });
 
+    it('unescapes \\" in double-quoted values while preserving single-quoted and unquoted literals', async () => {
+      const content = [
+        'DOUBLE="a=b:c \\"d\\" \'e\' #f"',
+        'SINGLE=\'hello \\"world\\"\'',
+        'UNQUOTED=foo\\"bar',
+      ].join('\n');
+
+      await fs.writeFile(path.join(tempDir, '.env'), content);
+
+      const result = loadCascadingEnv({ rootDir: tempDir });
+      assert.deepStrictEqual(result, {
+        DOUBLE: 'a=b:c "d" \'e\' #f',
+        SINGLE: 'hello \\"world\\"',
+        UNQUOTED: 'foo\\"bar',
+      });
+    });
+
     it('re-throws non-ENOENT file reading errors', async () => {
       await fs.mkdir(path.join(tempDir, '.env'));
 

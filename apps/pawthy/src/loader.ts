@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import dotenv from 'dotenv';
+import { deserializeSecrets } from './format.js';
 
 /**
  * Returns candidate .env file paths in order from lowest precedence to highest precedence.
@@ -45,7 +45,7 @@ export function loadCascadingEnvWithMetadata(
   for (const filePath of files) {
     try {
       const content = fs.readFileSync(filePath, 'utf-8');
-      const parsed = dotenv.parse(content);
+      const parsed = deserializeSecrets(content, 'env', filePath);
       Object.assign(secrets, parsed);
       loadedFiles.push(filePath);
     } catch (error: unknown) {
