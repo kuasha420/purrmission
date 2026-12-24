@@ -1,46 +1,42 @@
 # Purrmission RBAC and Observability Knowledgebase
 
-- Status: **Prerequisite remediation active — Waves 1-7 Verified; Wave 8 Ready (dashboard readiness remains No-go)**
+- Status: Pre-dashboard prerequisites complete and verified — ready to define dashboard phases
 - Preparation issue: [#107](https://github.com/kuasha420/purrmission/issues/107) (complete)
-- Prerequisite epic: [#116](https://github.com/kuasha420/purrmission/issues/116) (open and active)
+- Prerequisite epic: [#116](https://github.com/kuasha420/purrmission/issues/116) (complete)
 - Execution graph:
   [Pre-Dashboard RBAC Prerequisite Execution Graph](../epics/rbac-prerequisite-execution-graph.md)
-- Readiness gate: [#126](https://github.com/kuasha420/purrmission/issues/126) (open, blocked by #124; No-go remains in force)
-- Conformance Report: [2026-07-26 Prerequisite Conformance Report](../reports/2026-07-26-prerequisite-conformance-report.md)
-- Dashboard readiness: **No-go** (do not file Discord OAuth/session or Web Dashboard backend/frontend implementation phases until the prerequisite remediation and independent gate are complete)
+- Readiness gate: [#126](https://github.com/kuasha420/purrmission/issues/126) (Go — awaiting final human operator PR approval and merge before closing #126/#116)
+- Verified revision: `7de8813733803080654d79229c27641c696267d7` (2026-12-24)
+- Verification report: [2026-12-24 Prerequisite Conformance Report](../reports/2026-12-24-prerequisite-conformance-report.md)
+- Historical baseline report: [2026-07-26 Prerequisite Conformance Report](../reports/2026-07-26-prerequisite-conformance-report.md) (`e4269cea4d6f`, immutable No-go baseline)
+- Dashboard readiness: **Go** — ready to file and define (not automatically deploy) Discord OAuth/session and Web Dashboard backend/frontend phases; live production deployment remains blocked on [#105](https://github.com/kuasha420/purrmission/issues/105)
 - Baseline audited revision: `e4269cea4d6f` (`master`, 2026-07-26)
-- Current remediation checkpoint: Waves 1 through 7 (#117, #118, #119, #120, #121, #122, #123,
-  #127, #128, #129, #130) are Verified and closed. Clean-master build, lint, full bot/Pawthy/ops
-  test suites, and fresh/populated/interrupted migration rehearsals pass. #124 (Cross-surface
-  integration and regression conformance gate) is the current active Ready node.
-- Last progress update: 2026-08-26
+- Current remediation checkpoint: All prerequisite waves (#117–#124, #127–#130) and post-audit
+  remediation PRs (#162–#168) are merged and verified on `master` at
+  `7de8813733803080654d79229c27641c696267d7` (CI run `51595761189`: `success`, 622/622 tests
+  passing, offline 13→22 upgrade rehearsal `PASS`).
+- Last progress update: 2026-12-24
 - Applies to: Discord commands, the Fastify API, Pawthy, and the future
   `apps/purrmission-web`
 
 ### Remediation progress ledger
 
-| Wave | Nodes     | State                                                                                    |
-| ---- | --------- | ---------------------------------------------------------------------------------------- |
-| 1    | #117      | Verified and closed at `a0144d46`; common and representative migration gates pass        |
-| 2    | #118      | Verified and closed at `4420664f`; common and populated/interrupted migration gates pass |
-| 2    | #119      | Verified and closed at `b4139782`; exact metadata/version and migration gates pass       |
-| 3    | #120/#121 | Verified and closed via PRs #150 and #151                                                |
-| 4    | #122      | Verified and closed via PR #153 (Approval Request V2 & grants)                           |
-| 5    | #123/#127 | Verified and closed via PRs #155 and #156 (Delivery leases, SSRF, & DomainPorts)         |
-| 6    | #128/#129 | Verified and closed via PRs #157 and #158 (Discord & Fastify HTTP DomainPorts cutover)   |
-| 7    | #130      | Verified and closed via PR #159 (Pawthy CLI DomainPorts cutover)                         |
-| 8    | #124      | Ready; Cross-surface integration and regression conformance gate                         |
-| 9    | #126      | Blocked by #124; Independent knowledgebase reassessment & readiness gate                 |
+| Wave | Nodes     | State                                                                                                                                |
+| ---- | --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 1    | #117      | Verified and closed at `a0144d46`; hardened in PRs #165 & #168                                                                       |
+| 2    | #118      | Verified and closed at `4420664f`; hardened in PR #166                                                                               |
+| 2    | #119      | Verified and closed at `b4139782`; hardened in PR #168 (`SECRET_BUNDLE` listing & pagination)                                        |
+| 3    | #120/#121 | Verified and closed via PRs #150 & #151; hardened in PRs #164, #165, #166, & #168                                                    |
+| 4    | #122      | Verified and closed via PR #153; hardened in PRs #165 & #166                                                                         |
+| 5    | #123/#127 | Verified and closed via PRs #155 & #156; hardened in PRs #165 & #166                                                                 |
+| 6    | #128/#129 | Verified and closed via PRs #157 & #158; hardened in PRs #166, #167, & #168                                                          |
+| 7    | #130      | Verified and closed via PR #159; hardened in PRs #164 & #167                                                                         |
+| 8    | #124      | Verified and closed at `7de88137` (CI run `51595761189`, 622/622 tests, offline 13→22 rehearsal `PASS`)                              |
+| 9    | #126      | **Go** at `7de88137` (unanimous independent Part 1 & Part 2 audit `GO`; final PR awaiting `@kuasha420` approval before closing #126) |
 
-Sections 3-5 remain the point-in-time audit record for `e4269cea4d6f`; they are not silently
-rewritten as remediation lands. The ledger above and the execution graph are the live progress
-record until #126 performs a fresh holistic reassessment and updates this knowledgebase after Go.
-
-The temporary stabilization remains deliberately fail-closed: approval decisions do not mint
-provisional grants and delegated non-owner TOTP reveal remains unavailable until #122 consumes
-#120's exact delegation-consent contract during matching grant issuance. #120's branch enables
-custody-bound linking and delegation-consent input only; neither record grants reveal authority.
-Direct Resource Owner TOTP reveal and authorized unlink remain available.
+Sections 3-5 remain the immutable point-in-time baseline audit record for `e4269cea4d6f`; they are
+not rewritten as remediation lands. Current verified behavior is certified in the
+[2026-12-24 Prerequisite Conformance Report](../reports/2026-12-24-prerequisite-conformance-report.md).
 
 ## 1. Purpose and normative language
 
