@@ -1,4 +1,4 @@
-import { describe, it, mock, beforeEach } from 'node:test';
+import { describe, it, mock, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
@@ -15,599 +15,373 @@ import {
   autocomplete,
 } from './twoFa.js';
 import type { CommandContext } from './context.js';
-import type { TOTPAccount, TOTPAccountMetadata } from '../../domain/models.js';
-import type { TOTPRepository } from '../../domain/repositories.js';
-import type { AuditService } from '../../domain/audit.js';
+import type { TOTPAccount } from '../../domain/models.js';
+import { createInMemoryRepositories } from '../../domain/repositories.mock.js';
+import { createServices } from '../../domain/services.js';
 import { AccessDeniedError } from '../../domain/auth.js';
 import { rateLimiter } from '../../infra/rateLimit.js';
+import {
+  createMockAutocompleteInteraction,
+  createMockChatInputInteraction,
+  createMockUser,
+} from '../../test/discordMock.js';
 
-interface ReplyOptions {
-  content: string;
-  ephemeral?: boolean;
-}
-
-interface ChoiceOption {
-  name: string;
-  value: string;
+function replyInfo(payload: unknown): { content: string; ephemeral?: boolean } {
+  if (typeof payload === 'string') return { content: payload };
+  if (payload && typeof payload === 'object') {
+    const obj = payload as { content?: unknown; ephemeral?: boolean };
+    return { content: String(obj.content ?? ''), ephemeral: obj.ephemeral };
+  }
+  return { content: '' };
 }
 
 describe('twoFa command module', () => {
-  let mockInteraction: {
-    user: {
-      id: string;
-      createDM: ReturnType<typeof mock.fn>;
-    };
-    options: {
-      getSubcommand: ReturnType<typeof mock.fn>;
-      getString: ReturnType<typeof mock.fn>;
-      getBoolean: ReturnType<typeof mock.fn>;
-      getAttachment: ReturnType<typeof mock.fn>;
-      getFocused: ReturnType<typeof mock.fn>;
-    };
-    reply: ReturnType<typeof mock.fn>;
-    respond: ReturnType<typeof mock.fn>;
-  };
-
-  let mockContext: CommandContext;
-  let mockTotpRepository: {
-    create: ReturnType<typeof mock.fn>;
-    findByOwnerDiscordUserId: ReturnType<typeof mock.fn>;
-    findMetadataByOwnerDiscordUserId: ReturnType<typeof mock.fn>;
-    findMetadataByOwnerAndName: ReturnType<typeof mock.fn>;
-    findByOwnerAndName: ReturnType<typeof mock.fn>;
-    updateBackupKey: ReturnType<typeof mock.fn>;
-    update: ReturnType<typeof mock.fn>;
-  };
-  let mockAuditService: {
-    log: ReturnType<typeof mock.fn>;
-  };
-  let replyCalls: ReplyOptions[];
-  let dmSendCalls: string[];
+  let repositories: ReturnType<typeof createInMemoryRepositories>;
+  let services: ReturnType<typeof createServices>;
+  let context: CommandContext;
 
   beforeEach(() => {
-    replyCalls = [];
-    dmSendCalls = [];
-
-    mockTotpRepository = {
-      create: mock.fn(
-        async (accountData: {
-          ownerDiscordUserId: string;
-          accountName: string;
-          secret: string;
-          issuer?: string;
-        }) => ({
-          id: 'totp-1',
-          ownerDiscordUserId: accountData.ownerDiscordUserId,
-          accountName: accountData.accountName,
-          secret: accountData.secret,
-          issuer: accountData.issuer,
-          backupKey: undefined,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
-      ),
-      findByOwnerDiscordUserId: mock.fn(async (_userId: string) => []),
-      findMetadataByOwnerDiscordUserId: mock.fn(async (_userId: string) => []),
-      findMetadataByOwnerAndName: mock.fn(async (_userId: string, _name: string) => null),
-      findByOwnerAndName: mock.fn(async (_userId: string, _name: string) => null),
-      updateBackupKey: mock.fn(async (_id: string, _backupKey: string) => null),
-      update: mock.fn(async (account: TOTPAccount) => account),
-    };
-
-    mockAuditService = {
-      log: mock.fn(async () => {}),
-    };
-
-    mockContext = {
-      repositories: {
-        totp: mockTotpRepository as unknown as TOTPRepository,
-      } as unknown as CommandContext['repositories'],
-      services: {
-        audit: mockAuditService as unknown as AuditService,
-        resource: {
-          createTOTPAccount: mock.fn(async (input: Parameters<TOTPRepository['create']>[0]) =>
-            mockTotpRepository.create(input)
-          ),
-          updateTOTPAccount: mock.fn(async (account: TOTPAccount) =>
-            mockTotpRepository.update(account)
-          ),
-          updateTOTPBackupKey: mock.fn(async (accountName: string, backupKey: string) => {
-            const account = await mockTotpRepository.findByOwnerAndName('user-123', accountName);
-            if (!account) throw new AccessDeniedError('not found');
-            await mockTotpRepository.updateBackupKey(account.id, backupKey);
-            return account;
-          }),
-          revealTOTPRecoveryKey: mock.fn(async (accountId: string) => {
-            const account = await mockTotpRepository.findByOwnerAndName('user-123', 'Google');
-            if (!account || account.id !== accountId || !account.backupKey) {
-              throw new Error('No recovery key/backup key configured for this account.');
-            }
-            return account.backupKey;
-          }),
-          revealPersonalTOTPCode: mock.fn(async () => '123456'),
-        },
-      } as unknown as CommandContext['services'],
-    };
-
-    mockInteraction = {
-      user: {
-        id: 'user-123',
-        createDM: mock.fn(async () => ({
-          send: mock.fn(async (content: string) => {
-            dmSendCalls.push(content);
-          }),
-        })),
-      },
-      options: {
-        getSubcommand: mock.fn(() => 'add'),
-        getString: mock.fn((_name: string) => null),
-        getBoolean: mock.fn((_name: string) => null),
-        getAttachment: mock.fn((_name: string) => null),
-        getFocused: mock.fn(() => ({ name: 'account', value: '' })),
-      },
-      reply: mock.fn(async (options: ReplyOptions) => {
-        replyCalls.push(options);
-      }),
-      respond: mock.fn(async (_choices: ChoiceOption[]) => {}),
-    };
+    repositories = createInMemoryRepositories();
+    services = createServices({ repositories });
+    context = { repositories, services };
   });
 
+  afterEach(() => {
+    mock.restoreAll();
+  });
+
+  async function seedAccount(overrides: Partial<TOTPAccount> = {}): Promise<TOTPAccount> {
+    return repositories.totp.create({
+      ownerDiscordUserId: overrides.ownerDiscordUserId ?? 'user-123',
+      accountName: overrides.accountName ?? 'Google',
+      secret: overrides.secret ?? 'JBSWY3DPEHPK3PXP',
+      issuer: overrides.issuer,
+      backupKey: overrides.backupKey,
+    });
+  }
+
   describe('Builder Definition', () => {
-    it('should have correct name and description', () => {
+    it('registers add, list, get, update subcommands with uri option on add', () => {
       assert.equal(twoFaCommand.name, '2fa');
       assert.equal(twoFaCommand.description, 'Manage 2FA accounts');
       assert.equal(data.name, '2fa');
-    });
 
-    it('should register add, list, get, update subcommands with uri option on add', () => {
       const json = twoFaCommand.toJSON();
       assert.equal(json.options?.length, 4);
-
       const addSub = json.options?.find((opt) => opt.name === 'add');
-      assert.ok(addSub);
-      const subOptions = (addSub as { options?: { name: string }[] }).options;
-      const uriOpt = subOptions?.find((opt) => opt.name === 'uri');
-      assert.ok(uriOpt, 'uri option should be present on add subcommand');
+      assert.ok(addSub && 'options' in addSub);
+      assert.ok(addSub.options?.find((opt) => opt.name === 'uri'));
     });
   });
 
   describe('Router (handle2FACommand / execute)', () => {
-    it('should delegate to handleAdd2FA for add subcommand', async () => {
-      mockInteraction.options.getSubcommand = mock.fn(() => 'add');
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'Google';
-        if (name === 'mode') return 'secret';
-        if (name === 'secret') return 'JBSWY3DPEHPK3PXP';
-        return null;
+    it('delegates add subcommand via handle2FACommand and execute alias', async () => {
+      const first = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'add',
+          strings: { account: 'Google', mode: 'secret', secret: 'JBSWY3DPEHPK3PXP' },
+        },
       });
+      await handle2FACommand(first.interaction, context);
+      assert.ok(await repositories.totp.findMetadataByOwnerAndName('user-123', 'Google'));
 
-      await handle2FACommand(
-        mockInteraction as unknown as Parameters<typeof handle2FACommand>[0],
-        mockContext
-      );
-      assert.equal(mockTotpRepository.create.mock.callCount(), 1);
+      const second = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'add',
+          strings: { account: 'GitHub', mode: 'secret', secret: 'JBSWY3DPEHPK3PXP' },
+        },
+      });
+      await execute(second.interaction, context);
+      assert.ok(await repositories.totp.findMetadataByOwnerAndName('user-123', 'GitHub'));
     });
 
-    it('should delegate via execute alias', async () => {
-      mockInteraction.options.getSubcommand = mock.fn(() => 'add');
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'Google';
-        if (name === 'mode') return 'secret';
-        if (name === 'secret') return 'JBSWY3DPEHPK3PXP';
-        return null;
+    it('handles unknown subcommand', async () => {
+      const handle = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'unknown_sub' },
       });
-
-      await execute(mockInteraction as unknown as Parameters<typeof execute>[0], mockContext);
-      assert.equal(mockTotpRepository.create.mock.callCount(), 1);
-    });
-
-    it('should handle unknown subcommand', async () => {
-      mockInteraction.options.getSubcommand = mock.fn(() => 'unknown_sub');
-
-      await handle2FACommand(
-        mockInteraction as unknown as Parameters<typeof handle2FACommand>[0],
-        mockContext
-      );
-      assert.equal(replyCalls.length, 1);
-      assert.equal(replyCalls[0].content, 'Unknown subcommand: unknown_sub');
-      assert.equal(replyCalls[0].ephemeral, true);
+      await handle2FACommand(handle.interaction, context);
+      assert.equal(handle.replyCalls.length, 1);
+      const reply = replyInfo(handle.replyCalls[0]);
+      assert.equal(reply.content, 'Unknown subcommand: unknown_sub');
+      assert.equal(reply.ephemeral, true);
     });
   });
 
   describe('handleAdd2FA', () => {
-    it('should add account via URI mode', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'GitHub';
-        if (name === 'mode') return 'uri';
-        if (name === 'uri')
-          return 'otpauth://totp/GitHub:user?secret=JBSWY3DPEHPK3PXP&issuer=GitHub';
-        return null;
+    it('adds account via URI mode and rejects missing uri', async () => {
+      const ok = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'add',
+          strings: {
+            account: 'GitHub',
+            mode: 'uri',
+            uri: 'otpauth://totp/GitHub:user?secret=JBSWY3DPEHPK3PXP&issuer=GitHub',
+          },
+        },
       });
+      await handleAdd2FA(ok.interaction, context);
+      assert.ok(await repositories.totp.findMetadataByOwnerAndName('user-123', 'GitHub'));
+      assert.equal(replyInfo(ok.replyCalls[0]).ephemeral, true);
+      assert.match(replyInfo(ok.replyCalls[0]).content, /GitHub/);
 
-      await handleAdd2FA(
-        mockInteraction as unknown as Parameters<typeof handleAdd2FA>[0],
-        mockContext
-      );
-      assert.equal(mockTotpRepository.create.mock.callCount(), 1);
-      assert.equal(replyCalls[0].ephemeral, true);
-      assert.match(replyCalls[0].content, /GitHub/);
-    });
-
-    it('should fail URI mode if uri string missing', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'GitHub';
-        if (name === 'mode') return 'uri';
-        return null;
+      const missing = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'add', strings: { account: 'GitHub', mode: 'uri' } },
       });
-
-      await handleAdd2FA(
-        mockInteraction as unknown as Parameters<typeof handleAdd2FA>[0],
-        mockContext
-      );
+      await handleAdd2FA(missing.interaction, context);
       assert.equal(
-        replyCalls[0].content,
+        replyInfo(missing.replyCalls[0]).content,
         '❌ You selected mode `uri` but did not provide a `uri` value.'
       );
     });
 
-    it('should add account via Secret mode with optional issuer', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'AWS';
-        if (name === 'mode') return 'secret';
-        if (name === 'secret') return 'JBSWY3DPEHPK3PXP';
-        if (name === 'issuer') return 'Amazon';
-        return null;
+    it('adds account via secret mode with optional issuer and rejects missing secret', async () => {
+      const ok = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'add',
+          strings: {
+            account: 'AWS',
+            mode: 'secret',
+            secret: 'JBSWY3DPEHPK3PXP',
+            issuer: 'Amazon',
+          },
+        },
       });
+      await handleAdd2FA(ok.interaction, context);
+      assert.match(replyInfo(ok.replyCalls[0]).content, /This account is \*\*personal\*\*/);
 
-      await handleAdd2FA(
-        mockInteraction as unknown as Parameters<typeof handleAdd2FA>[0],
-        mockContext
-      );
-      assert.equal(mockTotpRepository.create.mock.callCount(), 1);
-      assert.match(replyCalls[0].content, /This account is \*\*personal\*\*/);
-    });
-
-    it('should fail secret mode if secret missing', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'AWS';
-        if (name === 'mode') return 'secret';
-        return null;
+      const missing = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'add', strings: { account: 'AWS', mode: 'secret' } },
       });
-
-      await handleAdd2FA(
-        mockInteraction as unknown as Parameters<typeof handleAdd2FA>[0],
-        mockContext
-      );
+      await handleAdd2FA(missing.interaction, context);
       assert.equal(
-        replyCalls[0].content,
+        replyInfo(missing.replyCalls[0]).content,
         '❌ You selected mode `secret` but did not provide a `secret` value.'
       );
     });
 
-    it('should handle QR mode stub', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'Test';
-        if (name === 'mode') return 'qr';
-        return null;
+    it('handles QR mode stub, unsupported mode, and creation errors', async () => {
+      const qr = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'add', strings: { account: 'Test', mode: 'qr' } },
       });
+      await handleAdd2FA(qr.interaction, context);
+      assert.match(replyInfo(qr.replyCalls[0]).content, /QR mode is not implemented yet/);
 
-      await handleAdd2FA(
-        mockInteraction as unknown as Parameters<typeof handleAdd2FA>[0],
-        mockContext
-      );
-      assert.match(replyCalls[0].content, /QR mode is not implemented yet/);
-    });
-
-    it('should handle unsupported mode', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'Test';
-        if (name === 'mode') return 'invalid';
-        return null;
+      const bad = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'add', strings: { account: 'Test', mode: 'invalid' } },
       });
+      await handleAdd2FA(bad.interaction, context);
+      assert.match(replyInfo(bad.replyCalls[0]).content, /Unsupported mode/);
 
-      await handleAdd2FA(
-        mockInteraction as unknown as Parameters<typeof handleAdd2FA>[0],
-        mockContext
-      );
-      assert.match(replyCalls[0].content, /Unsupported mode/);
-    });
-
-    it('should catch error if creation throws', async () => {
-      mockTotpRepository.create = mock.fn(async () => {
+      mock.method(services.resource, 'createTOTPAccount', async () => {
         throw new Error('Database connection failed');
       });
-
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'Test';
-        if (name === 'mode') return 'secret';
-        if (name === 'secret') return 'JBSWY3DPEHPK3PXP';
-        return null;
+      const fail = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'add',
+          strings: { account: 'Test', mode: 'secret', secret: 'JBSWY3DPEHPK3PXP' },
+        },
       });
-
-      await handleAdd2FA(
-        mockInteraction as unknown as Parameters<typeof handleAdd2FA>[0],
-        mockContext
-      );
-      assert.match(replyCalls[0].content, /Failed to add 2FA account/);
+      await handleAdd2FA(fail.interaction, context);
+      assert.match(replyInfo(fail.replyCalls[0]).content, /Failed to add 2FA account/);
     });
   });
 
   describe('handleList2FA', () => {
-    it('should list personal accounts', async () => {
-      mockTotpRepository.findMetadataByOwnerDiscordUserId = mock.fn(
-        async () => [{ accountName: 'Google' }, { accountName: 'AWS' }] as TOTPAccountMetadata[]
-      );
+    it('lists personal accounts and handles zero accounts', async () => {
+      const empty = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'list' },
+      });
+      await handleList2FA(empty.interaction, context);
+      assert.equal(replyInfo(empty.replyCalls[0]).content, "You don't have any 2FA accounts yet.");
 
-      await handleList2FA(
-        mockInteraction as unknown as Parameters<typeof handleList2FA>[0],
-        mockContext
-      );
-      assert.match(replyCalls[0].content, /Your 2FA accounts/);
-      assert.match(replyCalls[0].content, /Google/);
-      assert.match(replyCalls[0].content, /AWS/);
-    });
+      await seedAccount({ accountName: 'Google' });
+      await seedAccount({ accountName: 'AWS' });
 
-    it('should handle zero accounts', async () => {
-      await handleList2FA(
-        mockInteraction as unknown as Parameters<typeof handleList2FA>[0],
-        mockContext
-      );
-      assert.equal(replyCalls[0].content, "You don't have any 2FA accounts yet.");
+      const populated = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'list' },
+      });
+      await handleList2FA(populated.interaction, context);
+      const content = replyInfo(populated.replyCalls[0]).content;
+      assert.match(content, /Your 2FA accounts/);
+      assert.match(content, /Google/);
+      assert.match(content, /AWS/);
     });
   });
 
   describe('handleGet2FA', () => {
-    it('should enforce rate limits', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) =>
-        name === 'account' ? 'Google' : null
-      );
+    it('enforces rate limits and records denial audit event', async () => {
+      const auditLogSpy = mock.method(services.audit, 'log', async () => undefined);
       mock.method(rateLimiter, 'check', () => false);
 
-      await handleGet2FA(
-        mockInteraction as unknown as Parameters<typeof handleGet2FA>[0],
-        mockContext
-      );
-      assert.match(replyCalls[0].content, /too quickly/);
-      assert.equal(mockAuditService.log.mock.callCount(), 1);
-    });
-
-    it('should return error if account not found', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) =>
-        name === 'account' ? 'NonExistent' : null
-      );
-      mock.method(rateLimiter, 'check', () => true);
-
-      await handleGet2FA(
-        mockInteraction as unknown as Parameters<typeof handleGet2FA>[0],
-        mockContext
-      );
-      assert.match(replyCalls[0].content, /No matching 2FA account found/);
-    });
-
-    it('should get backup key and DM to user', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) =>
-        name === 'account' ? 'Google' : null
-      );
-      mockInteraction.options.getBoolean = mock.fn((name: string) =>
-        name === 'backup' ? true : null
-      );
-      mock.method(rateLimiter, 'check', () => true);
-
-      const fakeAccount: TOTPAccount = {
-        id: 'totp-1',
-        ownerDiscordUserId: 'user-123',
-        accountName: 'Google',
-        secret: 'JBSWY3DPEHPK3PXP',
-        backupKey: 'BACKUP-1234',
-        version: 'totp-v1',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      mockTotpRepository.findByOwnerAndName = mock.fn(async () => fakeAccount);
-      mockTotpRepository.findMetadataByOwnerAndName = mock.fn(async () => fakeAccount);
-
-      await handleGet2FA(
-        mockInteraction as unknown as Parameters<typeof handleGet2FA>[0],
-        mockContext
-      );
-      assert.equal(dmSendCalls.length, 1);
-      assert.match(dmSendCalls[0], /BACKUP-1234/);
-      assert.match(replyCalls[0].content, /Backup key sent to your DMs/);
-    });
-
-    it('should reply error if backup key is requested but missing', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) =>
-        name === 'account' ? 'Google' : null
-      );
-      mockInteraction.options.getBoolean = mock.fn((name: string) =>
-        name === 'backup' ? true : null
-      );
-      mock.method(rateLimiter, 'check', () => true);
-
-      const fakeAccount: TOTPAccount = {
-        id: 'totp-1',
-        ownerDiscordUserId: 'user-123',
-        accountName: 'Google',
-        secret: 'JBSWY3DPEHPK3PXP',
-        version: 'totp-v1',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      mockTotpRepository.findByOwnerAndName = mock.fn(async () => fakeAccount);
-      mockTotpRepository.findMetadataByOwnerAndName = mock.fn(async () => fakeAccount);
-
-      await handleGet2FA(
-        mockInteraction as unknown as Parameters<typeof handleGet2FA>[0],
-        mockContext
-      );
-      assert.match(replyCalls[0].content, /No backup key found for/);
-    });
-
-    it('should handle DM failure gracefully', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) =>
-        name === 'account' ? 'Google' : null
-      );
-      mockInteraction.options.getBoolean = mock.fn((name: string) =>
-        name === 'backup' ? true : null
-      );
-      mock.method(rateLimiter, 'check', () => true);
-
-      mockInteraction.user.createDM = mock.fn(async () => {
-        throw new Error('DMs disabled');
+      const handle = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'get', strings: { account: 'Google' } },
       });
+      await handleGet2FA(handle.interaction, context);
+      assert.match(replyInfo(handle.replyCalls[0]).content, /too quickly/);
+      assert.equal(auditLogSpy.mock.callCount(), 1);
+    });
 
-      const fakeAccount: TOTPAccount = {
-        id: 'totp-1',
-        ownerDiscordUserId: 'user-123',
-        accountName: 'Google',
-        secret: 'JBSWY3DPEHPK3PXP',
-        backupKey: 'BACKUP-KEY',
-        version: 'totp-v1',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      mockTotpRepository.findByOwnerAndName = mock.fn(async () => fakeAccount);
-      mockTotpRepository.findMetadataByOwnerAndName = mock.fn(async () => fakeAccount);
+    it('returns error if account not found', async () => {
+      mock.method(rateLimiter, 'check', () => true);
 
-      await handleGet2FA(
-        mockInteraction as unknown as Parameters<typeof handleGet2FA>[0],
-        mockContext
-      );
-      assert.match(replyCalls[0].content, /couldn't send you a DM/);
+      const handle = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'get', strings: { account: 'NonExistent' } },
+      });
+      await handleGet2FA(handle.interaction, context);
+      assert.match(replyInfo(handle.replyCalls[0]).content, /No matching 2FA account found/);
+    });
+
+    it('DMs backup key when present, errors when missing, and handles DM failure', async () => {
+      mock.method(rateLimiter, 'check', () => true);
+      await seedAccount({ accountName: 'Google', backupKey: 'BACKUP-1234' });
+
+      const ok = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'get',
+          strings: { account: 'Google' },
+          booleans: { backup: true },
+        },
+      });
+      await handleGet2FA(ok.interaction, context);
+      assert.equal(ok.userHandle.dmCalls.length, 1);
+      assert.match(String(ok.userHandle.dmCalls[0]), /BACKUP-1234/);
+      assert.match(replyInfo(ok.replyCalls[0]).content, /Backup key sent to your DMs/);
+
+      await seedAccount({ accountName: 'NoBackup' });
+      const missingBackup = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'get',
+          strings: { account: 'NoBackup' },
+          booleans: { backup: true },
+        },
+      });
+      await handleGet2FA(missingBackup.interaction, context);
+      assert.match(replyInfo(missingBackup.replyCalls[0]).content, /No backup key found for/);
+
+      const closedDmUser = createMockUser({
+        id: 'user-123',
+        createDM: async () => {
+          throw new Error('DMs disabled');
+        },
+      }).user;
+      const dmFail = createMockChatInputInteraction({
+        user: closedDmUser,
+        options: {
+          subcommand: 'get',
+          strings: { account: 'Google' },
+          booleans: { backup: true },
+        },
+      });
+      await handleGet2FA(dmFail.interaction, context);
+      assert.match(replyInfo(dmFail.replyCalls[0]).content, /couldn't send you a DM/);
     });
   });
 
   describe('handleUpdate2FA', () => {
-    it('should return error if account not found', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'NonExistent';
-        if (name === 'backup_key') return 'NEW-KEY';
-        return null;
+    it('returns error if account is missing or not owned', async () => {
+      const handle = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'update',
+          strings: { account: 'NonExistent', backup_key: 'NEW-KEY' },
+        },
       });
-
-      await handleUpdate2FA(
-        mockInteraction as unknown as Parameters<typeof handleUpdate2FA>[0],
-        mockContext
-      );
-      assert.match(replyCalls[0].content, /not found or not owned/);
+      await handleUpdate2FA(handle.interaction, context);
+      assert.match(replyInfo(handle.replyCalls[0]).content, /not found or not owned/);
     });
 
-    it('should return error if requester is not owner', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'TeamAccount';
-        if (name === 'backup_key') return 'NEW-KEY';
-        return null;
+    it('updates backup key successfully for owner', async () => {
+      const acc = await seedAccount({ accountName: 'MyAccount' });
+      const handle = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'update',
+          strings: { account: 'MyAccount', backup_key: 'NEW-KEY-123' },
+        },
       });
-
-      await handleUpdate2FA(
-        mockInteraction as unknown as Parameters<typeof handleUpdate2FA>[0],
-        mockContext
-      );
-      assert.match(replyCalls[0].content, /not found/);
+      await handleUpdate2FA(handle.interaction, context);
+      assert.match(replyInfo(handle.replyCalls[0]).content, /Backup key updated successfully/);
+      assert.equal((await repositories.totp.findById(acc.id))?.backupKey, 'NEW-KEY-123');
     });
 
-    it('should update backup key successfully if requester is owner', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'MyAccount';
-        if (name === 'backup_key') return 'NEW-KEY-123';
-        return null;
-      });
-
-      const fakeAccount: TOTPAccount = {
-        id: 'totp-1',
-        ownerDiscordUserId: 'user-123',
-        accountName: 'MyAccount',
-        secret: 'JBSWY3DPEHPK3PXP',
-        version: 'totp-v1',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      mockTotpRepository.findByOwnerAndName = mock.fn(async () => fakeAccount);
-
-      await handleUpdate2FA(
-        mockInteraction as unknown as Parameters<typeof handleUpdate2FA>[0],
-        mockContext
-      );
-      assert.equal(mockTotpRepository.updateBackupKey.mock.callCount(), 1);
-      assert.match(replyCalls[0].content, /Backup key updated successfully/);
-    });
-
-    it('should propagate unexpected update failures', async () => {
-      mockInteraction.options.getString = mock.fn((name: string) => {
-        if (name === 'account') return 'MyAccount';
-        if (name === 'backup_key') return 'NEW-KEY';
-        return null;
-      });
+    it('propagates unexpected update failures while mapping AccessDeniedError cleanly', async () => {
       const operationalFailure = new Error('database unavailable');
-      mockContext.services.resource.updateTOTPBackupKey = mock.fn(async () => {
+      mock.method(services.resource, 'updateTOTPBackupKey', async () => {
         throw operationalFailure;
       });
+      const fail = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'update',
+          strings: { account: 'MyAccount', backup_key: 'NEW-KEY' },
+        },
+      });
+      await assert.rejects(handleUpdate2FA(fail.interaction, context), operationalFailure);
+      assert.equal(fail.replyCalls.length, 0);
 
-      await assert.rejects(
-        handleUpdate2FA(
-          mockInteraction as unknown as Parameters<typeof handleUpdate2FA>[0],
-          mockContext
-        ),
-        operationalFailure
-      );
-      assert.equal(replyCalls.length, 0);
+      mock.method(services.resource, 'updateTOTPBackupKey', async () => {
+        throw new AccessDeniedError('denied');
+      });
+      const denied = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'update',
+          strings: { account: 'TeamAccount', backup_key: 'NEW-KEY' },
+        },
+      });
+      await handleUpdate2FA(denied.interaction, context);
+      assert.match(replyInfo(denied.replyCalls[0]).content, /not found/);
     });
   });
 
-  describe('Autocomplete (handleTwoFaAutocomplete / handle2FAAutocomplete / autocomplete)', () => {
-    it('should return early if subcommand is not get or update', async () => {
-      mockInteraction.options.getSubcommand = mock.fn(() => 'add');
+  describe('Autocomplete', () => {
+    it('ignores unsupported subcommands and non-account focused options', async () => {
+      const wrongSub = createMockAutocompleteInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'add', focused: { name: 'account', value: '' } },
+      });
+      await handleTwoFaAutocomplete(wrongSub.interaction, context);
+      await handle2FAAutocomplete(wrongSub.interaction, context);
+      await autocomplete(wrongSub.interaction, context);
+      assert.equal(wrongSub.respondCalls.length, 0);
 
-      await handleTwoFaAutocomplete(
-        mockInteraction as unknown as Parameters<typeof handleTwoFaAutocomplete>[0],
-        mockContext
-      );
-      assert.equal(mockInteraction.respond.mock.callCount(), 0);
+      const wrongOpt = createMockAutocompleteInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'get', focused: { name: 'other', value: '' } },
+      });
+      await handleTwoFaAutocomplete(wrongOpt.interaction, context);
+      assert.equal(wrongOpt.respondCalls.length, 0);
     });
 
-    it('should return early if focused option is not account', async () => {
-      mockInteraction.options.getSubcommand = mock.fn(() => 'get');
-      mockInteraction.options.getFocused = mock.fn(() => ({ name: 'other', value: '' }));
+    it('responds with matching personal account choices only', async () => {
+      await seedAccount({ accountName: 'Google-Personal', ownerDiscordUserId: 'user-123' });
+      await seedAccount({ accountName: 'AWS', ownerDiscordUserId: 'user-123' });
+      await seedAccount({ accountName: 'Google-Other', ownerDiscordUserId: 'other-user' });
 
-      await handleTwoFaAutocomplete(
-        mockInteraction as unknown as Parameters<typeof handleTwoFaAutocomplete>[0],
-        mockContext
-      );
-      assert.equal(mockInteraction.respond.mock.callCount(), 0);
-    });
-
-    it('should respond with matching account choices (personal only)', async () => {
-      mockInteraction.options.getSubcommand = mock.fn(() => 'get');
-      mockInteraction.options.getFocused = mock.fn(() => ({ name: 'account', value: 'goog' }));
-
-      mockTotpRepository.findMetadataByOwnerDiscordUserId = mock.fn(
-        async () =>
-          [{ accountName: 'Google-Personal' }, { accountName: 'AWS' }] as TOTPAccountMetadata[]
-      );
-
-      await handleTwoFaAutocomplete(
-        mockInteraction as unknown as Parameters<typeof handleTwoFaAutocomplete>[0],
-        mockContext
-      );
-      assert.equal(mockInteraction.respond.mock.callCount(), 1);
-
-      const choices = mockInteraction.respond.mock.calls[0].arguments[0] as ChoiceOption[];
-      assert.equal(choices.length, 1);
-      assert.equal(choices[0].name, 'Google-Personal');
-    });
-
-    it('should test autocomplete alias function exports', async () => {
-      mockInteraction.options.getSubcommand = mock.fn(() => 'add');
-      await handle2FAAutocomplete(
-        mockInteraction as unknown as Parameters<typeof handle2FAAutocomplete>[0],
-        mockContext
-      );
-      await autocomplete(
-        mockInteraction as unknown as Parameters<typeof autocomplete>[0],
-        mockContext
-      );
-      assert.equal(mockInteraction.respond.mock.callCount(), 0);
+      const handle = createMockAutocompleteInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'get', focused: { name: 'account', value: 'goog' } },
+      });
+      await handleTwoFaAutocomplete(handle.interaction, context);
+      assert.equal(handle.respondCalls.length, 1);
+      assert.equal(handle.respondCalls[0].length, 1);
+      assert.equal(handle.respondCalls[0][0].name, 'Google-Personal');
     });
   });
 });

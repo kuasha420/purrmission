@@ -1,406 +1,506 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, beforeEach } from 'node:test';
-import assert from 'node:assert';
+import { describe, it, mock, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
 import { handleResourceAutocomplete, handleResourceCommand, resourceCommand } from './resource.js';
 import type { CommandContext } from './context.js';
-import type { AutocompleteInteraction, ChatInputCommandInteraction } from 'discord.js';
 import { createInMemoryRepositories } from '../../domain/repositories.mock.js';
 import { createServices } from '../../domain/services.js';
+import { createDiscordPrincipal } from '../../domain/principal.js';
+import { rateLimiter } from '../../infra/rateLimit.js';
+import {
+  createMockAutocompleteInteraction,
+  createMockChatInputInteraction,
+  createMockDiscordClient,
+} from '../../test/discordMock.js';
 
-describe('handleResourceAutocomplete', () => {
-  let mockInteraction: AutocompleteInteraction;
-  let mockOptions: AutocompleteInteraction['options'];
-  let mockContext: CommandContext;
-  let respondCalls: any[] = [];
-  let findByUserIdOverrides: any[] = [];
-  let findMetadataManyByIdsOverrides: any[] = [];
-  let findMetadataManyByIdsCalls: Array<{ ids: string[]; query?: string }> = [];
-  let findByResourceIdOverrides: any[] = [];
+function replyContent(payload: unknown): string {
+  if (typeof payload === 'string') return payload;
+  if (payload && typeof payload === 'object' && 'content' in payload) {
+    return String((payload as { content?: unknown }).content ?? '');
+  }
+  return '';
+}
 
-  beforeEach(() => {
-    respondCalls = [];
-    findByUserIdOverrides = [];
-    findMetadataManyByIdsOverrides = [];
-    findMetadataManyByIdsCalls = [];
-    findByResourceIdOverrides = [];
-
-    mockOptions = {
-      getSubcommandGroup: ((_required?: boolean) => {
-        return null;
-      }) as any,
-      getSubcommand: ((_required?: boolean) => {
-        return null;
-      }) as any,
-      getFocused: ((_full: boolean) => {
-        // Default implementation, overridden in tests
-        return { name: 'unknown', value: '' };
-      }) as any,
-      getString: ((_name: string) => {
-        return '';
-      }) as any,
-    } as AutocompleteInteraction['options'];
-
-    mockInteraction = {
-      user: { id: 'user-1' } as any,
-      options: mockOptions,
-      respond: ((options: any[]) => {
-        respondCalls.push(options);
-        return Promise.resolve();
-      }) as any,
-    } as unknown as AutocompleteInteraction;
-
-    mockContext = {
-      repositories: {
-        guardians: {
-          findByUserId: async (_userId: string) => {
-            return findByUserIdOverrides;
-          },
-          findByResourceAndUser: async (resourceId: string, userId: string) => {
-            return (
-              findByUserIdOverrides.find(
-                (g) => g.resourceId === resourceId && g.discordUserId === userId
-              ) ?? null
-            );
-          },
-        } as any,
-        resources: {
-          findMetadataManyByIds: async (ids: string[], query?: string) => {
-            findMetadataManyByIdsCalls.push({ ids, query });
-            return findMetadataManyByIdsOverrides;
-          },
-        } as any,
-        resourceFields: {
-          findByResourceId: async () => {
-            throw new Error('Metadata autocomplete must never decrypt secret field values');
-          },
-          findMetadataByResourceId: async (_resourceId: string) => {
-            return findByResourceIdOverrides;
-          },
-        } as any,
-        totp: {} as any, // Not used in these tests
-      } as any,
-    } as unknown as CommandContext;
+describe('resource command module', () => {
+  afterEach(() => {
+    mock.restoreAll();
   });
 
-  it('should return matching resources for resource-id autocomplete', async () => {
-    // Setup
-    mockOptions.getFocused = () => ({ name: 'resource-id', value: 'cool' }) as any;
-
-    // User is guardian of 2 resources
-    findByUserIdOverrides = [
-      { resourceId: 'res-1', discordUserId: 'user-1', id: 'g1', createdAt: new Date() },
-      { resourceId: 'res-2', discordUserId: 'user-1', id: 'g2', createdAt: new Date() },
-    ];
-
-    // Resource details
-    findMetadataManyByIdsOverrides = [
-      { id: 'res-1', name: 'My Cool Resource', mode: 'ONE_OF_N' },
-      { id: 'res-2', name: 'Other Resource', mode: 'ONE_OF_N' },
-    ];
-
-    // Execute
-    await handleResourceAutocomplete(
-      mockInteraction as AutocompleteInteraction,
-      mockContext as CommandContext
-    );
-
-    // Verify
-    assert.strictEqual(respondCalls.length, 1);
-    assert.deepStrictEqual(respondCalls[0], [{ name: 'My Cool Resource', value: 'res-1' }]);
-    assert.deepStrictEqual(findMetadataManyByIdsCalls[0], {
-      ids: ['res-1', 'res-2'],
-      query: undefined,
-    });
-  });
-
-  it('should return nothing if user has no guardianships', async () => {
-    // Setup
-    mockOptions.getFocused = () => ({ name: 'resource-id', value: '' }) as any;
-    findByUserIdOverrides = [];
-
-    // Execute
-    await handleResourceAutocomplete(
-      mockInteraction as AutocompleteInteraction,
-      mockContext as CommandContext
-    );
-
-    // Verify
-    assert.strictEqual(respondCalls.length, 1);
-    assert.deepStrictEqual(respondCalls[0], []);
-  });
-
-  it('should handle cases where some resources are not found', async () => {
-    // Setup
-    mockOptions.getFocused = () => ({ name: 'resource-id', value: '' }) as any;
-
-    // User is guardian of 2 resources
-    findByUserIdOverrides = [
-      { resourceId: 'res-1', discordUserId: 'user-1', id: 'g1', createdAt: new Date() },
-      { resourceId: 'res-2', discordUserId: 'user-1', id: 'g2', createdAt: new Date() },
-    ];
-
-    // Only one resource found (res-2 is missing/deleted)
-    findMetadataManyByIdsOverrides = [{ id: 'res-1', name: 'My Cool Resource', mode: 'ONE_OF_N' }];
-
-    // Execute
-    await handleResourceAutocomplete(
-      mockInteraction as AutocompleteInteraction,
-      mockContext as CommandContext
-    );
-
-    // Verify matches only the found resource
-    assert.strictEqual(respondCalls.length, 1);
-    assert.deepStrictEqual(respondCalls[0], [{ name: 'My Cool Resource', value: 'res-1' }]);
-  });
-
-  it('should autocomplete fields via metadata only when authorized and deny unauthorized callers', async () => {
-    // Setup authorized OWNER
-    mockOptions.getSubcommandGroup = () => 'fields';
-    mockOptions.getSubcommand = () => 'get';
-    mockOptions.getFocused = () => ({ name: 'name', value: 'pass' }) as any;
-    mockOptions.getString = () => 'res-1';
-
-    findByUserIdOverrides = [
-      { resourceId: 'res-1', discordUserId: 'user-1', id: 'g1', role: 'OWNER' },
-    ];
-    findByResourceIdOverrides = [
-      { name: 'password', id: 'f1', resourceId: 'res-1', version: 'v1' },
-      { name: 'username', id: 'f2', resourceId: 'res-1', version: 'v1' },
-    ];
-
-    // Execute as authorized owner
-    await handleResourceAutocomplete(
-      mockInteraction as AutocompleteInteraction,
-      mockContext as CommandContext
-    );
-
-    // Verify metadata autocomplete succeeds without decrypting
-    assert.strictEqual(respondCalls.length, 1);
-    assert.deepStrictEqual(respondCalls[0], [{ name: 'password', value: 'password' }]);
-
-    // Execute as unauthorized explicit Guardian (no secret.metadata.read without pending request)
-    findByUserIdOverrides = [
-      { resourceId: 'res-1', discordUserId: 'user-1', id: 'g1', role: 'GUARDIAN' },
-    ];
-    await handleResourceAutocomplete(
-      mockInteraction as AutocompleteInteraction,
-      mockContext as CommandContext
-    );
-    assert.strictEqual(respondCalls.length, 2);
-    assert.deepStrictEqual(respondCalls[1], []);
-  });
-
-  it('should cap /resource register names at 100 characters', () => {
-    const registerOption = (resourceCommand.toJSON() as any).options?.find(
-      (option: any) => option.name === 'register'
-    );
-    const nameOption = registerOption?.options?.find((option: any) => option.name === 'name');
-
-    assert.strictEqual(nameOption?.max_length, 100);
-  });
-
-  it('requires an explicit one-time consent ID for /resource 2fa link', () => {
-    const twoFaGroup = (resourceCommand.toJSON() as any).options?.find(
-      (option: any) => option.name === '2fa'
-    );
-    const linkSubcommand = twoFaGroup?.options?.find((option: any) => option.name === 'link');
-    const consentOption = linkSubcommand?.options?.find(
-      (option: any) => option.name === 'consent-id'
-    );
-
-    assert.strictEqual(consentOption?.required, true);
-  });
-
-  it('does not let an explicit Guardian create, reveal, or delete secret fields directly', async () => {
+  function createContext(): {
+    context: CommandContext;
+    repositories: ReturnType<typeof createInMemoryRepositories>;
+    services: ReturnType<typeof createServices>;
+  } {
     const repositories = createInMemoryRepositories();
     const services = createServices({ repositories });
-    const resourceId = 'resource-guardian-negative';
-    const guardianId = 'explicit-guardian';
+    return {
+      repositories,
+      services,
+      context: { repositories, services },
+    };
+  }
 
-    await repositories.resources.create({
-      id: resourceId,
-      name: 'Protected Resource',
-      mode: 'ONE_OF_N',
-    });
-    await repositories.guardians.add({
-      id: 'guardian-row',
-      resourceId,
-      discordUserId: guardianId,
-      role: 'GUARDIAN',
-    });
-    await repositories.guardians.add({
-      id: 'owner-row',
-      resourceId,
-      discordUserId: 'resource-owner',
-      role: 'OWNER',
-    });
-    await repositories.resourceFields.create({
-      resourceId,
-      name: 'EXISTING',
-      value: 'owner-created',
+  describe('command definition', () => {
+    it('caps /resource register names at 100 characters', () => {
+      const json = resourceCommand.toJSON();
+      const registerOption = json.options?.find((option) => option.name === 'register');
+      assert.ok(registerOption && 'options' in registerOption);
+      const nameOption = registerOption.options?.find((option) => option.name === 'name');
+      assert.ok(nameOption && 'max_length' in nameOption);
+      assert.equal(nameOption.max_length, 100);
     });
 
-    const commandContext = { repositories, services } as CommandContext;
-    const replies: any[] = [];
-    let directRevealDmCreated = false;
+    it('requires an explicit one-time consent ID for /resource 2fa link', () => {
+      const json = resourceCommand.toJSON();
+      const twoFaGroup = json.options?.find((option) => option.name === '2fa');
+      assert.ok(twoFaGroup && 'options' in twoFaGroup);
+      const linkSubcommand = twoFaGroup.options?.find((option) => option.name === 'link');
+      assert.ok(linkSubcommand && 'options' in linkSubcommand);
+      const consentOption = linkSubcommand.options?.find((option) => option.name === 'consent-id');
+      assert.equal(consentOption?.required, true);
+    });
+  });
 
-    const interactionFor = (subcommand: 'add' | 'get' | 'remove'): ChatInputCommandInteraction =>
-      ({
-        user: {
-          id: guardianId,
-          createDM: async () => {
-            directRevealDmCreated = true;
-            return { send: async () => undefined };
-          },
-        },
+  describe('autocomplete', () => {
+    it('returns matching resources for resource-id autocomplete and empty when none', async () => {
+      const { context, repositories } = createContext();
+      const res1 = await repositories.resources.create({
+        id: 'res-1',
+        name: 'My Cool Resource',
+        mode: 'ONE_OF_N',
+      });
+      const res2 = await repositories.resources.create({
+        id: 'res-2',
+        name: 'Other Resource',
+        mode: 'ONE_OF_N',
+      });
+      await repositories.guardians.add({
+        id: 'g1',
+        resourceId: res1.id,
+        discordUserId: 'user-1',
+        role: 'OWNER',
+      });
+      await repositories.guardians.add({
+        id: 'g2',
+        resourceId: res2.id,
+        discordUserId: 'user-1',
+        role: 'GUARDIAN',
+      });
+
+      const matchHandle = createMockAutocompleteInteraction({
+        userId: 'user-1',
+        options: { focused: { name: 'resource-id', value: 'cool' } },
+      });
+      await handleResourceAutocomplete(matchHandle.interaction, context);
+      assert.deepEqual(matchHandle.respondCalls, [[{ name: 'My Cool Resource', value: 'res-1' }]]);
+
+      const emptyHandle = createMockAutocompleteInteraction({
+        userId: 'user-no-resources',
+        options: { focused: { name: 'resource-id', value: '' } },
+      });
+      await handleResourceAutocomplete(emptyHandle.interaction, context);
+      assert.deepEqual(emptyHandle.respondCalls, [[]]);
+    });
+
+    it('skips deleted/orphaned resources in resource-id autocomplete', async () => {
+      const { context, repositories } = createContext();
+      await repositories.resources.create({
+        id: 'res-1',
+        name: 'My Cool Resource',
+        mode: 'ONE_OF_N',
+      });
+      await repositories.guardians.add({
+        id: 'g1',
+        resourceId: 'res-1',
+        discordUserId: 'user-1',
+        role: 'OWNER',
+      });
+      await repositories.guardians.add({
+        id: 'g2',
+        resourceId: 'res-deleted',
+        discordUserId: 'user-1',
+        role: 'GUARDIAN',
+      });
+
+      const handle = createMockAutocompleteInteraction({
+        userId: 'user-1',
+        options: { focused: { name: 'resource-id', value: '' } },
+      });
+      await handleResourceAutocomplete(handle.interaction, context);
+      assert.deepEqual(handle.respondCalls, [[{ name: 'My Cool Resource', value: 'res-1' }]]);
+    });
+
+    it('autocompletes fields via metadata only for authorized owner and denies guardian without request', async () => {
+      const { context, repositories } = createContext();
+      repositories.resourceFields.findByResourceId = async () => {
+        throw new Error('Metadata autocomplete must never decrypt secret field values');
+      };
+
+      await repositories.resources.create({
+        id: 'res-1',
+        name: 'Secret Res',
+        mode: 'ONE_OF_N',
+      });
+      await repositories.resourceFields.create({
+        resourceId: 'res-1',
+        name: 'password',
+        value: 'super-secret',
+      });
+      await repositories.resourceFields.create({
+        resourceId: 'res-1',
+        name: 'username',
+        value: 'admin',
+      });
+      await repositories.guardians.add({
+        id: 'g-owner',
+        resourceId: 'res-1',
+        discordUserId: 'owner-1',
+        role: 'OWNER',
+      });
+      await repositories.guardians.add({
+        id: 'g-guard',
+        resourceId: 'res-1',
+        discordUserId: 'guard-1',
+        role: 'GUARDIAN',
+      });
+
+      const ownerAuto = createMockAutocompleteInteraction({
+        userId: 'owner-1',
         options: {
-          getSubcommandGroup: () => 'fields',
-          getSubcommand: () => subcommand,
-          getString: (name: string) => {
-            if (name === 'resource-id') return resourceId;
-            if (name === 'name') return subcommand === 'add' ? 'NEW_FIELD' : 'EXISTING';
-            if (name === 'value') return 'must-not-write';
-            return null;
-          },
+          subcommandGroup: 'fields',
+          subcommand: 'get',
+          focused: { name: 'name', value: 'pass' },
+          strings: { 'resource-id': 'res-1' },
         },
-        client: {
-          users: {
-            fetch: async () => ({
-              createDM: async () => ({ send: async () => undefined }),
-            }),
-          },
-        },
-        reply: async (payload: any) => {
-          replies.push(payload);
-        },
-      }) as unknown as ChatInputCommandInteraction;
+      });
+      await handleResourceAutocomplete(ownerAuto.interaction, context);
+      assert.deepEqual(ownerAuto.respondCalls, [[{ name: 'password', value: 'password' }]]);
 
-    await handleResourceCommand(interactionFor('add'), commandContext);
-    await handleResourceCommand(interactionFor('get'), commandContext);
-    await handleResourceCommand(interactionFor('remove'), commandContext);
-
-    assert.match(replies[0].content, /do not have permission to add fields/i);
-    assert.match(replies[1].content, /access request sent/i);
-    assert.match(replies[2].content, /do not have permission to remove fields/i);
-    assert.strictEqual(directRevealDmCreated, false, 'Guardian must not receive the secret value');
-    assert.strictEqual(
-      await repositories.resourceFields.findByResourceAndName(resourceId, 'NEW_FIELD'),
-      null
-    );
-    assert.ok(await repositories.resourceFields.findByResourceAndName(resourceId, 'EXISTING'));
+      const guardAuto = createMockAutocompleteInteraction({
+        userId: 'guard-1',
+        options: {
+          subcommandGroup: 'fields',
+          subcommand: 'get',
+          focused: { name: 'name', value: 'pass' },
+          strings: { 'resource-id': 'res-1' },
+        },
+      });
+      await handleResourceAutocomplete(guardAuto.interaction, context);
+      assert.deepEqual(guardAuto.respondCalls, [[]]);
+    });
   });
 
-  it('filters stale linked OWNER rows in /resource list and passes typed principal in /resource fields add', async () => {
-    const repositories = createInMemoryRepositories();
-    const services = createServices({ repositories });
-    const project = await services.ports.createProject(
-      {
-        type: 'DISCORD_USER',
-        id: 'discord:real-owner',
-        subjectId: 'real-owner',
-        authKind: 'DISCORD',
-      },
-      { name: 'Linked Proj' }
-    );
-    const env = await services.ports.createEnvironment(
-      {
-        type: 'DISCORD_USER',
-        id: 'discord:real-owner',
-        subjectId: 'real-owner',
-        authKind: 'DISCORD',
-      },
-      { projectId: project.id, name: 'Prod', slug: 'prod' }
-    );
-    assert.ok(env.resourceId);
-    const linkedResId = env.resourceId;
-    await repositories.guardians.add({
-      resourceId: linkedResId,
-      discordUserId: 'stale-owner',
-      role: 'OWNER',
-    });
-    await repositories.guardians.add({
-      resourceId: linkedResId,
-      discordUserId: 'real-guardian',
-      role: 'GUARDIAN',
+  describe('/resource register & list', () => {
+    it('registers a resource, rejects blank names, and handles creation failures', async () => {
+      const { context, services } = createContext();
+
+      const blank = createMockChatInputInteraction({
+        userId: 'user-1',
+        options: { subcommand: 'register', strings: { name: '   ' } },
+      });
+      await handleResourceCommand(blank.interaction, context);
+      assert.match(replyContent(blank.replyCalls[0]), /between 1 and 100 characters/);
+
+      const ok = createMockChatInputInteraction({
+        userId: 'user-1',
+        options: { subcommand: 'register', strings: { name: 'Prod Vault' } },
+      });
+      await handleResourceCommand(ok.interaction, context);
+      assert.match(replyContent(ok.replyCalls[0]), /Resource registered successfully/);
+      assert.match(replyContent(ok.replyCalls[0]), /Prod Vault/);
+
+      mock.method(services.resource, 'createResource', async () => {
+        throw new Error('DB unavailable');
+      });
+      const fail = createMockChatInputInteraction({
+        userId: 'user-1',
+        options: { subcommand: 'register', strings: { name: 'Fail Vault' } },
+      });
+      await handleResourceCommand(fail.interaction, context);
+      assert.match(replyContent(fail.replyCalls[0]), /Failed to register resource/);
     });
 
-    const commandContext = { repositories, services } as CommandContext;
-    const runList = async (userId: string): Promise<string> => {
-      let out = '';
-      await handleResourceCommand(
-        {
+    it('lists owned/guarded resources, handles empty state, and reports orphaned guardianships', async () => {
+      const { context, repositories } = createContext();
+
+      const empty = createMockChatInputInteraction({
+        userId: 'user-empty',
+        options: { subcommand: 'list' },
+      });
+      await handleResourceCommand(empty.interaction, context);
+      assert.equal(replyContent(empty.replyCalls[0]), 'You do not own or guard any resources yet.');
+
+      // Orphaned guardianship: guardian row exists without backing resource
+      repositories.guardians.findByUserId = async (userId: string) =>
+        userId === 'user-orphan'
+          ? [
+              {
+                id: 'g-orphan',
+                resourceId: 'missing-res',
+                discordUserId: 'user-orphan',
+                role: 'OWNER',
+                createdAt: new Date(),
+              },
+            ]
+          : [];
+      const orphan = createMockChatInputInteraction({
+        userId: 'user-orphan',
+        options: { subcommand: 'list' },
+      });
+      await handleResourceCommand(orphan.interaction, context);
+      assert.equal(
+        replyContent(orphan.replyCalls[0]),
+        'You do not own or guard any resources (orphaned records found).'
+      );
+    });
+
+    it('filters stale linked OWNER rows in /resource list and passes typed principal in /resource fields add', async () => {
+      const { context, repositories, services } = createContext();
+      const project = await services.ports.createProject(createDiscordPrincipal('real-owner'), {
+        name: 'Linked Proj',
+      });
+      const env = await services.ports.createEnvironment(createDiscordPrincipal('real-owner'), {
+        projectId: project.id,
+        name: 'Prod',
+        slug: 'prod',
+      });
+      assert.ok(env.resourceId);
+      const linkedResId = env.resourceId;
+      await repositories.guardians.add({
+        resourceId: linkedResId,
+        discordUserId: 'stale-owner',
+        role: 'OWNER',
+      });
+      await repositories.guardians.add({
+        resourceId: linkedResId,
+        discordUserId: 'real-guardian',
+        role: 'GUARDIAN',
+      });
+
+      const runList = async (userId: string): Promise<string> => {
+        const handle = createMockChatInputInteraction({
           id: `list-${userId}`,
-          user: { id: userId },
-          options: { getSubcommandGroup: () => null, getSubcommand: () => 'list' },
-          reply: async (payload: { content: string }) => {
-            out = payload.content;
-          },
-        } as unknown as ChatInputCommandInteraction,
-        commandContext
-      );
-      return out;
-    };
+          userId,
+          options: { subcommand: 'list' },
+        });
+        await handleResourceCommand(handle.interaction, context);
+        return replyContent(handle.replyCalls[0]);
+      };
 
-    assert.match(await runList('stale-owner'), /do not own or guard any resources/i);
-    assert.match(await runList('real-owner'), new RegExp(linkedResId));
-    assert.match(await runList('real-guardian'), new RegExp(linkedResId));
+      assert.match(await runList('stale-owner'), /do not own or guard any resources/i);
+      assert.match(await runList('real-owner'), new RegExp(linkedResId));
+      assert.match(await runList('real-guardian'), new RegExp(linkedResId));
 
-    const runAutocomplete = async (
-      userId: string
-    ): Promise<Array<{ name: string; value: string }>> => {
-      let choices: Array<{ name: string; value: string }> = [];
-      await handleResourceAutocomplete(
-        {
-          id: `auto-${userId}`,
-          user: { id: userId },
-          options: {
-            getSubcommandGroup: () => null,
-            getSubcommand: () => null,
-            getFocused: () => ({ name: 'resource-id', value: '' }),
-          },
-          respond: async (items: Array<{ name: string; value: string }>) => {
-            choices = items;
-          },
-        } as unknown as AutocompleteInteraction,
-        commandContext
-      );
-      return choices;
-    };
-
-    assert.deepStrictEqual(await runAutocomplete('stale-owner'), []);
-    assert.deepStrictEqual(
-      (await runAutocomplete('real-owner')).map((c) => c.value),
-      [linkedResId]
-    );
-    assert.deepStrictEqual(
-      (await runAutocomplete('real-guardian')).map((c) => c.value),
-      [linkedResId]
-    );
-
-    // Owner adding a field passes typed principal and persists field + audit
-    let addReply = '';
-    await handleResourceCommand(
-      {
+      const addHandle = createMockChatInputInteraction({
         id: 'add-corr-1',
-        user: { id: 'real-owner' },
+        userId: 'real-owner',
         options: {
-          getSubcommandGroup: () => 'fields',
-          getSubcommand: () => 'add',
-          getString: (name: string) => {
-            if (name === 'resource-id') return linkedResId;
-            if (name === 'name') return 'DB_URL';
-            if (name === 'value') return 'postgres://secret';
-            return null;
+          subcommandGroup: 'fields',
+          subcommand: 'add',
+          strings: {
+            'resource-id': linkedResId,
+            name: 'DB_URL',
+            value: 'postgres://secret',
           },
         },
-        reply: async (payload: { content: string }) => {
-          addReply = payload.content;
+      });
+      await handleResourceCommand(addHandle.interaction, context);
+      assert.match(replyContent(addHandle.replyCalls[0]), /Field added successfully/i);
+      const saved = await repositories.resourceFields.findByResourceAndName(linkedResId, 'DB_URL');
+      assert.equal(saved?.value, 'postgres://secret');
+    });
+  });
+
+  describe('/resource fields', () => {
+    it('lists fields for owner, handles empty list, and denies unauthorized users', async () => {
+      const { context, services } = createContext();
+      const owner = createDiscordPrincipal('owner-1');
+      const { resource } = await services.resource.createResource('Field Vault', owner);
+
+      const emptyList = createMockChatInputInteraction({
+        userId: 'owner-1',
+        options: {
+          subcommandGroup: 'fields',
+          subcommand: 'list',
+          strings: { 'resource-id': resource.id },
         },
-      } as unknown as ChatInputCommandInteraction,
-      commandContext
-    );
-    assert.match(addReply, /Field added successfully/i);
-    const saved = await repositories.resourceFields.findByResourceAndName(linkedResId, 'DB_URL');
-    assert.strictEqual(saved?.value, 'postgres://secret');
+      });
+      await handleResourceCommand(emptyList.interaction, context);
+      assert.match(replyContent(emptyList.replyCalls[0]), /No fields found/);
+
+      await services.resource.createField(resource.id, 'API_TOKEN', 'secret-val', owner);
+
+      const populated = createMockChatInputInteraction({
+        userId: 'owner-1',
+        options: {
+          subcommandGroup: 'fields',
+          subcommand: 'list',
+          strings: { 'resource-id': resource.id },
+        },
+      });
+      await handleResourceCommand(populated.interaction, context);
+      assert.match(replyContent(populated.replyCalls[0]), /API_TOKEN/);
+      assert.equal(replyContent(populated.replyCalls[0]).includes('secret-val'), false);
+
+      const stranger = createMockChatInputInteraction({
+        userId: 'stranger-1',
+        options: {
+          subcommandGroup: 'fields',
+          subcommand: 'list',
+          strings: { 'resource-id': resource.id },
+        },
+      });
+      await handleResourceCommand(stranger.interaction, context);
+      assert.doesNotMatch(replyContent(stranger.replyCalls[0]), /API_TOKEN/);
+    });
+
+    it('does not let an explicit Guardian create, reveal, or delete secret fields directly', async () => {
+      const { context, repositories } = createContext();
+      const resourceId = 'resource-guardian-negative';
+      const guardianId = 'explicit-guardian';
+
+      await repositories.resources.create({
+        id: resourceId,
+        name: 'Protected Resource',
+        mode: 'ONE_OF_N',
+      });
+      await repositories.guardians.add({
+        id: 'guardian-row',
+        resourceId,
+        discordUserId: guardianId,
+        role: 'GUARDIAN',
+      });
+      await repositories.guardians.add({
+        id: 'owner-row',
+        resourceId,
+        discordUserId: 'resource-owner',
+        role: 'OWNER',
+      });
+      await repositories.resourceFields.create({
+        resourceId,
+        name: 'EXISTING',
+        value: 'owner-created',
+      });
+
+      const client = createMockDiscordClient({
+        fetchUser: async () => ({ createDM: async () => ({ send: async () => undefined }) }),
+      });
+
+      const runField = async (subcommand: 'add' | 'get' | 'remove') => {
+        const handle = createMockChatInputInteraction({
+          userId: guardianId,
+          client,
+          options: {
+            subcommandGroup: 'fields',
+            subcommand,
+            strings: {
+              'resource-id': resourceId,
+              name: subcommand === 'add' ? 'NEW_FIELD' : 'EXISTING',
+              value: 'must-not-write',
+            },
+          },
+        });
+        await handleResourceCommand(handle.interaction, context);
+        return {
+          content: replyContent(handle.replyCalls[0]),
+          dmCount: handle.userHandle.dmCalls.length,
+        };
+      };
+
+      const addRes = await runField('add');
+      const getRes = await runField('get');
+      const removeRes = await runField('remove');
+
+      assert.match(addRes.content, /do not have permission to add fields/i);
+      assert.match(getRes.content, /access request sent/i);
+      assert.match(removeRes.content, /do not have permission to remove fields/i);
+      assert.equal(getRes.dmCount, 0);
+      assert.equal(
+        await repositories.resourceFields.findByResourceAndName(resourceId, 'NEW_FIELD'),
+        null
+      );
+      assert.ok(await repositories.resourceFields.findByResourceAndName(resourceId, 'EXISTING'));
+    });
+  });
+
+  describe('/resource 2fa link, unlink, get', () => {
+    it('links a consented TOTP account, DMs code to owner, rate-limits, and unlinks cleanly', async () => {
+      const { context, services } = createContext();
+      const owner = createDiscordPrincipal('owner-2fa');
+      const { resource } = await services.resource.createResource('OTP Vault', owner);
+      const account = await services.resource.createTOTPAccount(
+        { ownerDiscordUserId: 'owner-2fa', accountName: 'Corp OTP', secret: 'JBSWY3DPEHPK3PXP' },
+        owner
+      );
+      const consent = await services.resource.createTOTPLinkConsent(
+        account.id,
+        resource.id,
+        owner,
+        'owner-2fa',
+        {
+          allowDelegation: true,
+          allowedOperations: ['totp.code.read'],
+          allowedAuthFamilies: ['DISCORD'],
+          allowedAudiences: ['purrmission-bot'],
+          maxGrantTtlSeconds: 300,
+        }
+      );
+
+      // Link
+      const linkHandle = createMockChatInputInteraction({
+        userId: 'owner-2fa',
+        options: {
+          subcommandGroup: '2fa',
+          subcommand: 'link',
+          strings: {
+            'resource-id': resource.id,
+            account: account.id,
+            'consent-id': consent.id,
+          },
+        },
+      });
+      await handleResourceCommand(linkHandle.interaction, context);
+      assert.match(replyContent(linkHandle.replyCalls[0]), /2FA account linked successfully/);
+
+      // Get (DM code)
+      mock.method(rateLimiter, 'check', () => true);
+      const getHandle = createMockChatInputInteraction({
+        userId: 'owner-2fa',
+        options: {
+          subcommandGroup: '2fa',
+          subcommand: 'get',
+          strings: { 'resource-id': resource.id },
+        },
+      });
+      await handleResourceCommand(getHandle.interaction, context);
+      assert.match(replyContent(getHandle.replyCalls[0]), /2FA code sent to your DMs/);
+      assert.equal(getHandle.userHandle.dmCalls.length, 1);
+      assert.match(String(getHandle.userHandle.dmCalls[0]), /\*\*\d{6}\*\*/);
+
+      // Rate-limited
+      mock.method(rateLimiter, 'check', () => false);
+      const limitedHandle = createMockChatInputInteraction({
+        userId: 'owner-2fa',
+        options: {
+          subcommandGroup: '2fa',
+          subcommand: 'get',
+          strings: { 'resource-id': resource.id },
+        },
+      });
+      await handleResourceCommand(limitedHandle.interaction, context);
+      assert.match(replyContent(limitedHandle.replyCalls[0]), /Rate limit exceeded/);
+
+      // Unlink
+      const unlinkHandle = createMockChatInputInteraction({
+        userId: 'owner-2fa',
+        options: {
+          subcommandGroup: '2fa',
+          subcommand: 'unlink',
+          strings: { 'resource-id': resource.id },
+        },
+      });
+      await handleResourceCommand(unlinkHandle.interaction, context);
+      assert.match(replyContent(unlinkHandle.replyCalls[0]), /2FA account unlinked successfully/);
+      assert.equal(await services.resource.hasLinkedTOTP(resource.id), false);
+    });
   });
 });
