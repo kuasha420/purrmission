@@ -168,21 +168,21 @@ src/
 
 ## API Endpoints
 
-| Endpoint                                               | Method          | Description                                |
-| ------------------------------------------------------ | --------------- | ------------------------------------------ |
-| `/health`                                              | GET             | Health check                               |
-| `/api/auth/device/code`                                | POST            | Initiate CLI device flow                   |
-| `/api/auth/token`                                      | POST            | Exchange device code for token             |
-| `/api/auth/credentials`                                | GET             | List caller's active credentials           |
-| `/api/auth/credentials/:credentialId`                  | DELETE          | Revoke a caller-owned credential           |
-| `/api/projects`                                        | GET/POST        | Project management                         |
-| `/api/projects/:id/environments`                       | GET/POST        | Environment management                     |
-| `/api/projects/:id/environments/:envId/secrets`        | GET/PUT         | Secret metadata list / upsert              |
-| `/api/projects/:id/environments/:envId/secrets/reveal` | POST            | Grant-gated secret value reveal            |
-| `/api/resources/:id/credentials`                       | GET/POST/DELETE | Resource credential lifecycle management   |
-| `/api/resources/:id/callbacks`                         | GET/POST/DELETE | Registered callback destination management |
-| `/api/requests`                                        | GET/POST        | List or create approval requests           |
-| `/api/requests/:id`                                    | GET             | Check request status                       |
+| Endpoint                                               | Method          | Description                                                                    |
+| ------------------------------------------------------ | --------------- | ------------------------------------------------------------------------------ |
+| `/health`                                              | GET             | Health check                                                                   |
+| `/api/auth/device/code`                                | POST            | Initiate CLI device flow                                                       |
+| `/api/auth/token`                                      | POST            | Exchange device code for token                                                 |
+| `/api/auth/credentials`                                | GET             | List caller's active credentials                                               |
+| `/api/auth/credentials/:credentialId`                  | DELETE          | Revoke a caller-owned credential                                               |
+| `/api/projects`                                        | GET/POST        | Project management                                                             |
+| `/api/projects/:id/environments`                       | GET/POST        | Environment management                                                         |
+| `/api/projects/:id/environments/:envId/secrets`        | PUT             | Secret upsert (`GET` fails closed with `405 Method Not Allowed`, `Allow: PUT`) |
+| `/api/projects/:id/environments/:envId/secrets/reveal` | POST            | Grant-gated secret value reveal                                                |
+| `/api/resources/:id/credentials`                       | GET/POST/DELETE | Resource credential lifecycle management                                       |
+| `/api/resources/:id/callbacks`                         | GET/POST/DELETE | Registered callback destination management                                     |
+| `/api/requests`                                        | GET/POST        | List or create approval requests                                               |
+| `/api/requests/:id`                                    | GET             | Check request status                                                           |
 
 ---
 
