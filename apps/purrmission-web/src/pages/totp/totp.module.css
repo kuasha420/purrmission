@@ -1,0 +1,190 @@
+@layer components {
+  .custodyComparison {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    gap: var(--space-5);
+    padding: var(--space-4) var(--space-5);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background-color: var(--color-surface);
+  }
+
+  .custodyColumn {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .custodyTitle {
+    font-size: var(--text-body);
+    font-weight: 600;
+    color: var(--color-ink);
+  }
+
+  .custodyBody {
+    font-size: var(--text-sm);
+    color: var(--color-ink-muted);
+    max-inline-size: 56ch;
+  }
+
+  .filterToolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--space-3);
+  }
+
+  .filterField {
+    flex: 1 1 16rem;
+    max-inline-size: 26rem;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .codeStage {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-5);
+    padding: var(--space-5);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-md);
+    background-color: var(--color-surface);
+  }
+
+  .codeReadout {
+    display: flex;
+    align-items: center;
+    gap: var(--space-5);
+  }
+
+  .ringWrap {
+    position: relative;
+    inline-size: 4rem;
+    block-size: 4rem;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+  }
+
+  .ringSvg {
+    inline-size: 4rem;
+    block-size: 4rem;
+    transform: rotate(-90deg);
+  }
+
+  .ringTrack {
+    fill: none;
+    stroke: var(--color-border-strong);
+    stroke-width: 3.5;
+  }
+
+  .ringProgress {
+    fill: none;
+    stroke: var(--color-accent);
+    stroke-width: 3.5;
+    stroke-linecap: round;
+    transition-property: stroke-dashoffset, stroke;
+    transition-duration: 180ms;
+    transition-timing-function: linear;
+  }
+
+  .ringUrgent {
+    stroke: var(--color-denied);
+  }
+
+  .ringSeconds {
+    position: absolute;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink);
+  }
+
+  .codeDigitsBlock {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .codeDigits {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: clamp(1.75rem, 3vw, 2.25rem);
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    line-height: 1.1;
+    color: var(--color-ink);
+  }
+
+  .codeCaption {
+    font-size: var(--text-sm);
+    color: var(--color-ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .codeActions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .secretFieldRow {
+    display: flex;
+    gap: var(--space-2);
+    align-items: stretch;
+  }
+
+  .secretRevealBox {
+    padding: var(--space-4);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border-strong);
+    background-color: var(--color-canvas);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .secretRevealValue {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: var(--text-body);
+    color: var(--color-ink);
+    word-break: break-all;
+    user-select: all;
+  }
+
+  .secretRevealFooter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    font-size: var(--text-sm);
+    color: var(--color-ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .policyPanel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding-block-start: var(--space-3);
+    border-block-start: 1px solid var(--color-border);
+  }
+
+  .grantRevealControls {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+    gap: var(--space-3);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ringProgress {
+      transition-duration: 0ms;
+    }
+  }
+}
