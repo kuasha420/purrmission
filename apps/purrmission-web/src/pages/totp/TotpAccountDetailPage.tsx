@@ -3,6 +3,8 @@ import type { FormEvent, MouseEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { isApiError } from '../../api/client.js';
 import {
+  TOTP_AUDIENCE_OPTIONS,
+  TOTP_AUTH_FAMILY_OPTIONS,
   createTotpLinkConsent,
   deletePersonalTotpAccount,
   formatTimestamp,
@@ -26,9 +28,6 @@ import {
 } from './totpTimer.js';
 import shared from '../vaultShared.module.css';
 import styles from './totp.module.css';
-
-const AUTH_FAMILY_OPTIONS = ['WEB_SESSION', 'PAWTHY_CLI', 'DISCORD'] as const;
-const AUDIENCE_OPTIONS = ['purrmission-web', 'cli', 'discord'] as const;
 
 interface RevealedCodeState {
   code: string;
@@ -55,7 +54,7 @@ export function TotpAccountDetailPage() {
   const [consentResourceId, setConsentResourceId] = useState('');
   const [consentOwnerId, setConsentOwnerId] = useState('');
   const [allowDelegation, setAllowDelegation] = useState(false);
-  const [selectedFamilies, setSelectedFamilies] = useState<string[]>(['WEB_SESSION']);
+  const [selectedFamilies, setSelectedFamilies] = useState<string[]>(['WEB']);
   const [selectedAudiences, setSelectedAudiences] = useState<string[]>(['purrmission-web']);
   const [maxGrantTtl, setMaxGrantTtl] = useState('300');
   const [creatingConsent, setCreatingConsent] = useState(false);
@@ -201,7 +200,7 @@ export function TotpAccountDetailPage() {
     setConsentResourceId('');
     setConsentOwnerId(session?.discordUserId ?? '');
     setAllowDelegation(false);
-    setSelectedFamilies(['WEB_SESSION']);
+    setSelectedFamilies(['WEB']);
     setSelectedAudiences(['purrmission-web']);
     setMaxGrantTtl('300');
     setConsentError(null);
@@ -758,7 +757,7 @@ export function TotpAccountDetailPage() {
                   <div className={shared.field}>
                     <span className={shared.label}>Allowed authentication families</span>
                     <div className={shared.checkboxGroup}>
-                      {AUTH_FAMILY_OPTIONS.map((family) => (
+                      {TOTP_AUTH_FAMILY_OPTIONS.map((family) => (
                         <label key={family} className={shared.checkboxRow}>
                           <input
                             type="checkbox"
@@ -776,7 +775,7 @@ export function TotpAccountDetailPage() {
                   <div className={shared.field}>
                     <span className={shared.label}>Allowed audiences</span>
                     <div className={shared.checkboxGroup}>
-                      {AUDIENCE_OPTIONS.map((audience) => (
+                      {TOTP_AUDIENCE_OPTIONS.map((audience) => (
                         <label key={audience} className={shared.checkboxRow}>
                           <input
                             type="checkbox"

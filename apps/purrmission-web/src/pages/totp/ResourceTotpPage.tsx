@@ -3,6 +3,8 @@ import type { FormEvent, MouseEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { isApiError } from '../../api/client.js';
 import {
+  TOTP_AUDIENCE_OPTIONS,
+  TOTP_AUTH_FAMILY_OPTIONS,
   createResourceTotpDelegationConsent,
   formatTimestamp,
   getResourceTotp,
@@ -34,9 +36,6 @@ interface RevealedCodeState {
   expiresAtMs: number;
   periodSeconds: number;
 }
-
-const AUTH_FAMILY_OPTIONS = ['WEB_SESSION', 'PAWTHY_CLI', 'DISCORD'] as const;
-const AUDIENCE_OPTIONS = ['purrmission-web', 'cli', 'discord'] as const;
 
 export function ResourceTotpPage() {
   const { resourceId = '' } = useParams();
@@ -76,7 +75,7 @@ export function ResourceTotpPage() {
   // Delegation consent dialog
   const [delegationOpen, setDelegationOpen] = useState(false);
   const [delegationRequesterId, setDelegationRequesterId] = useState('');
-  const [delegationAuthFamily, setDelegationAuthFamily] = useState<string>('WEB_SESSION');
+  const [delegationAuthFamily, setDelegationAuthFamily] = useState<string>('WEB');
   const [delegationAudience, setDelegationAudience] = useState<string>('purrmission-web');
   const [creatingDelegation, setCreatingDelegation] = useState(false);
   const [delegationError, setDelegationError] = useState<string | null>(null);
@@ -587,7 +586,7 @@ export function ResourceTotpPage() {
                   className={shared.buttonSecondary}
                   onClick={() => {
                     setDelegationRequesterId('');
-                    setDelegationAuthFamily('WEB_SESSION');
+                    setDelegationAuthFamily('WEB');
                     setDelegationAudience('purrmission-web');
                     setDelegationError(null);
                     setCreatedDelegation(null);
@@ -936,7 +935,7 @@ export function ResourceTotpPage() {
                 value={delegationAuthFamily}
                 onChange={(event) => setDelegationAuthFamily(event.target.value)}
               >
-                {AUTH_FAMILY_OPTIONS.map((family) => (
+                {TOTP_AUTH_FAMILY_OPTIONS.map((family) => (
                   <option key={family} value={family}>
                     {family}
                   </option>
@@ -954,7 +953,7 @@ export function ResourceTotpPage() {
                 value={delegationAudience}
                 onChange={(event) => setDelegationAudience(event.target.value)}
               >
-                {AUDIENCE_OPTIONS.map((audience) => (
+                {TOTP_AUDIENCE_OPTIONS.map((audience) => (
                   <option key={audience} value={audience}>
                     {audience}
                   </option>

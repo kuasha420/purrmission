@@ -3,6 +3,8 @@ import { describe, it } from 'node:test';
 import { createApiClient } from '../api/client.js';
 import type { ExactCapabilitySummaryDTO } from '../api/types.js';
 import {
+  TOTP_AUDIENCE_OPTIONS,
+  TOTP_AUTH_FAMILY_OPTIONS,
   buildAuditQueryString,
   canExportAuditScope,
   listOwnCliTokens,
@@ -94,6 +96,11 @@ describe('TOTP 30-second period rollover and auto-wipe', () => {
     assert.equal(parseOtpauthUriInput('otpauth://hotp/Test?secret=ABC'), null);
     assert.equal(parseOtpauthUriInput('https://example.com/totp?secret=ABC'), null);
     assert.equal(parseOtpauthUriInput('otpauth://totp/MissingSecret'), null);
+  });
+
+  it('uses canonical backend auth families and audiences for TOTP delegation consents', () => {
+    assert.deepEqual([...TOTP_AUTH_FAMILY_OPTIONS], ['WEB', 'PAWTHY_CLI', 'DISCORD']);
+    assert.deepEqual([...TOTP_AUDIENCE_OPTIONS], ['purrmission-web', 'cli', 'purrmission-bot']);
   });
 });
 

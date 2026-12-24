@@ -11,6 +11,9 @@ import type {
 } from './types.js';
 import { hasExactCapability } from '../auth/capabilities.js';
 
+export const TOTP_AUTH_FAMILY_OPTIONS = ['WEB', 'PAWTHY_CLI', 'DISCORD'] as const;
+export const TOTP_AUDIENCE_OPTIONS = ['purrmission-web', 'cli', 'purrmission-bot'] as const;
+
 export interface TOTPDelegationPolicyDTO {
   allowDelegation: boolean;
   allowedOperations: readonly 'totp.code.read'[];
