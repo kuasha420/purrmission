@@ -2179,6 +2179,33 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
       });
       assert.equal(missingSecretKeys.statusCode, 400);
 
+      // Out-of-range expiresInMs rejected with 400 (prevents Date overflow / unbounded lifetime)
+      const invalidExpiryTooLarge = await server.inject({
+        method: 'POST',
+        url: '/api/requests',
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: {
+          resourceId: resId,
+          action: 'secret.value.read',
+          targetKey: 'API_TOKEN',
+          expiresInMs: 1e20,
+        },
+      });
+      assert.equal(invalidExpiryTooLarge.statusCode, 400);
+
+      const invalidExpiryTooSmall = await server.inject({
+        method: 'POST',
+        url: '/api/requests',
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: {
+          resourceId: resId,
+          action: 'secret.value.read',
+          targetKey: 'API_TOKEN',
+          expiresInMs: 500,
+        },
+      });
+      assert.equal(invalidExpiryTooSmall.statusCode, 400);
+
       // 4. Visible actor (Explicit Guardian) Bearer POST /api/requests -> 201
       const bearerCreateRes = await server.inject({
         method: 'POST',
@@ -2315,13 +2342,21 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
       assert.deepEqual(outsiderList.json().items, []);
       assert.equal(outsiderList.json().nextCursor, null);
 
-      // Invalid query params rejected with 400
+      // Invalid query params & malformed cursor rejected with 400
       const badQueryRes = await server.inject({
         method: 'GET',
         url: '/api/requests?scope=invalid',
         headers: { authorization: `Bearer ${requesterToken}` },
       });
       assert.equal(badQueryRes.statusCode, 400);
+
+      const badCursorRes = await server.inject({
+        method: 'GET',
+        url: '/api/requests?cursor=invalid-cursor',
+        headers: { authorization: `Bearer ${requesterToken}` },
+      });
+      assert.equal(badCursorRes.statusCode, 400);
+      assert.equal(badCursorRes.json().error, 'validation_error');
 
       // 10. Owner approves Guardian's 202 request -> poll returns grantId -> reveal 200 -> replay 403
       const ownerApproval = await services.approval.recordDecision(

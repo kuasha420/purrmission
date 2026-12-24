@@ -64,7 +64,7 @@ const createRequestSchema = z.object({
     })
     .optional(),
   destinationId: z.string().uuid().optional(),
-  expiresInMs: z.number().positive().optional(),
+  expiresInMs: z.number().int().min(1_000).max(86_400_000).optional(),
   reason: z.string().max(500).optional(),
 });
 
@@ -76,7 +76,7 @@ const createBearerRequestSchema = z
     canonicalKeys: z.array(z.string().trim().min(1).max(250)).min(1).max(100).optional(),
     reason: z.string().max(500).optional(),
     idempotencyKey: z.string().min(1).max(128).optional(),
-    expiresInMs: z.number().positive().optional(),
+    expiresInMs: z.number().int().min(1_000).max(86_400_000).optional(),
   })
   .strict();
 
@@ -904,6 +904,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     if (
       err.name === 'ForbiddenError' ||
       err.name === 'AuthForbiddenError' ||
+      err.name === 'MetadataAuthorizationError' ||
       errCode === 'FORBIDDEN'
     ) {
       return reply.status(403).send({
@@ -925,7 +926,11 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     if (err.name === 'ExpiredTokenError') {
       return reply.status(400).send({ error: 'expired_token' });
     }
-    if (err.name === 'ValidationError' || errCode === 'VALIDATION_FAILED') {
+    if (
+      err.name === 'ValidationError' ||
+      err.name === 'MetadataContractError' ||
+      errCode === 'VALIDATION_FAILED'
+    ) {
       return reply.status(400).send({ error: 'validation_error', message: err.message });
     }
 
