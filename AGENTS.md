@@ -93,11 +93,9 @@ pnpm prisma:format                             # Execute prisma:format
 pnpm build:scripts                             # Execute build:scripts
 pnpm dev:ops:backup                            # Execute dev:ops:backup
 pnpm dev:ops:rotate-keys                       # Execute dev:ops:rotate-keys
-pnpm dev:ops:encrypt-totp                      # Execute dev:ops:encrypt-totp
 pnpm dev:ops:test                              # Execute dev:ops:test
 pnpm prod:ops:backup                           # Execute prod:ops:backup
 pnpm prod:ops:rotate-keys                      # Execute prod:ops:rotate-keys
-pnpm prod:ops:encrypt-totp                     # Execute prod:ops:encrypt-totp
 pnpm mcp:sync                                  # Execute mcp:sync
 
 # ◆ Project Verification & Agyis Quality Gates

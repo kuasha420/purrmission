@@ -20,14 +20,13 @@ echo "Creating dummy artifacts..."
 mkdir -p "$TARGET_DIR/apps/purrmission-bot/dist"
 touch "$TARGET_DIR/apps/purrmission-bot/dist/old-code.js"
 touch "$TARGET_DIR/package.json"
-touch "$TARGET_DIR/yarn.lock"
+touch "$TARGET_DIR/pnpm-lock.yaml"
 echo "files..." > "$TARGET_DIR/dist-checksums.txt"
 
 # Create a file that should NOT be touched if it exists (e.g. database if strict)
-# But our deploy cleans everything except .env mostly.
-# deploy.yml says: "Remove old ... but preserve .env and potential sqlite db"
-# Actually the rm -rf list is specific:
-# rm -rf apps dist package.json yarn.lock .yarnrc.yml ecosystem.config.cjs dist-checksums.txt prisma
+# deploy.yml preserves .env*, SQLite files, data/, and backups/ while replacing
+# application artifacts such as apps, dist-scripts, package.json, pnpm-lock.yaml,
+# ecosystem.config.cjs, dist-checksums.txt, and prisma.
 
 # Create SQLite databases that should survive deployment
 echo "Creating persistent database fixtures..."

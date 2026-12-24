@@ -8,53 +8,20 @@ import type {
 } from './models.js';
 
 // ---------------------------------------------------------------------------
-// Shared Boundary Errors
+// Shared Boundary Errors (re-exported from canonical domain/errors.ts)
 // ---------------------------------------------------------------------------
-export class DomainError extends Error {
-  constructor(
-    public readonly code: string,
-    message: string
-  ) {
-    super(message);
-    this.name = 'DomainError';
-  }
-}
-
-export class UnauthorizedError extends DomainError {
-  constructor(message = 'Unauthorized access') {
-    super('UNAUTHORIZED', message);
-  }
-}
-
-export class ForbiddenError extends DomainError {
-  constructor(message = 'Action forbidden by policy') {
-    super('FORBIDDEN', message);
-  }
-}
-
-export class NotFoundError extends DomainError {
-  constructor(message = 'Resource not found') {
-    super('NOT_FOUND', message);
-  }
-}
-
-export class ValidationError extends DomainError {
-  constructor(message: string) {
-    super('VALIDATION_FAILED', message);
-  }
-}
-
-export class ConflictError extends DomainError {
-  constructor(message: string) {
-    super('CONFLICT', message);
-  }
-}
-
-export class RateLimitError extends DomainError {
-  constructor(message = 'Rate limit exceeded') {
-    super('RATE_LIMIT_EXCEEDED', message);
-  }
-}
+export {
+  DomainError,
+  UnauthorizedError,
+  ForbiddenError,
+  NotFoundError,
+  ResourceNotFoundError,
+  ValidationError,
+  ConflictError,
+  DuplicateError,
+  RateLimitError,
+  DomainAuthorizationError,
+} from './errors.js';
 
 // ---------------------------------------------------------------------------
 // Boundary DTO Interfaces

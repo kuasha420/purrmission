@@ -76,19 +76,12 @@ describe('System API E2E Tests', () => {
     resource: {
       verifyApiKey: (apiKey: string) => mockVerifyApiKey.fn(apiKey),
       isGuardian: (resourceId: string, userId: string) => mockIsGuardian.fn(resourceId, userId),
-      listFields: (resourceId: string) => mockListFields.fn(resourceId),
-      upsertField: (resourceId: string, key: string, value: string) =>
-        mockUpsertField.fn(resourceId, key, value),
       setSecrets: (resourceId: string, secrets: Record<string, string>, principal: Principal) =>
         mockSetSecrets.fn(resourceId, secrets, principal),
     },
     approval: {
       createApprovalRequest: (input: unknown) => mockCreateApprovalRequest.fn(input),
       getApprovalRequest: (id: string) => mockGetApprovalRequest.fn(id),
-      findActiveApproval: (resourceId: string, userId: string) =>
-        mockFindActiveApproval.fn(resourceId, userId),
-      findActiveUnconsumedGrant: (resourceId: string, userId: string) =>
-        mockFindActiveGrant.fn(resourceId, userId),
       consumeGrant: async () => true,
     },
     auth: {

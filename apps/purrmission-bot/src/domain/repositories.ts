@@ -82,7 +82,6 @@ export interface ResourceRepository {
     tx?: Prisma.TransactionClient
   ): Promise<Resource>;
 
-  findManyByIds(ids: string[], query?: string): Promise<Resource[]>;
   findMetadataById(id: string, tx?: Prisma.TransactionClient): Promise<ResourceMetadata | null>;
   findMetadataManyByIds(ids: string[]): Promise<ResourceMetadata[]>;
 }
@@ -448,20 +447,6 @@ export class PrismaResourceRepository implements ResourceRepository {
       },
     });
     return this.mapPrismaToDomain(updated);
-  }
-
-  async findManyByIds(ids: string[], query?: string): Promise<Resource[]> {
-    const where: Prisma.ResourceWhereInput = {
-      id: { in: ids },
-    };
-    if (query) {
-      where.name = {
-        contains: query,
-        mode: 'insensitive',
-      } as unknown as Prisma.StringFilter;
-    }
-    const rows = await this.prisma.resource.findMany({ where });
-    return rows.map((row) => this.mapPrismaToDomain(row));
   }
 
   async findMetadataById(
@@ -1309,7 +1294,19 @@ export class PrismaAuditRepository implements AuditRepository {
 
   async findByScope(scope: AuditScope): Promise<AuditLog[]> {
     if (scope.type === 'SUBJECT') {
-      const rows = await this.prisma.auditLog.findMany({ orderBy: { createdAt: 'desc' } });
+      const rows = await this.prisma.auditLog.findMany({
+        where: {
+          OR: [
+            { actorId: scope.id },
+            { principalId: scope.id },
+            { actorId: { contains: scope.id } },
+            { principalId: { contains: scope.id } },
+            { targetId: { contains: scope.id } },
+            { resolverId: { contains: scope.id } },
+          ],
+        },
+        orderBy: { createdAt: 'desc' },
+      });
       return rows
         .map((row) => this.mapPrismaToDomain(row))
         .filter((event) =>
@@ -1360,11 +1357,26 @@ export class PrismaAuditRepository implements AuditRepository {
   }
 
   async findThrough(through: Date): Promise<AuditLog[]> {
-    const rows = await this.prisma.auditLog.findMany({
-      where: { createdAt: { lte: through } },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    });
-    return rows.map((row) => this.mapPrismaToDomain(row));
+    const batchSize = 500;
+    const results: AuditLog[] = [];
+    let cursorId: string | undefined;
+
+    while (true) {
+      const rows = await this.prisma.auditLog.findMany({
+        where: { createdAt: { lte: through } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: batchSize,
+        ...(cursorId ? { skip: 1, cursor: { id: cursorId } } : {}),
+      });
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        results.push(this.mapPrismaToDomain(row));
+      }
+      if (rows.length < batchSize) break;
+      cursorId = rows[rows.length - 1].id;
+    }
+
+    return results;
   }
 
   async createCheckpoint(checkpoint: AuditCheckpoint): Promise<AuditCheckpoint> {

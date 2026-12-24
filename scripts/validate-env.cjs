@@ -114,6 +114,7 @@ const envSchema = z
       .string({ required_error: 'DATABASE_URL is required' })
       .min(1, 'DATABASE_URL is required'),
     APP_PORT: z.coerce.number().optional().default(3000),
+    EXTERNAL_API_URL: z.string().optional(),
     CREDENTIAL_HMAC_KEYS_JSON: z.string().optional(),
     CREDENTIAL_HMAC_ACTIVE_KEY_ID: z.string().optional(),
     CREDENTIAL_HMAC_KEYS: z.string().optional(),
@@ -122,11 +123,68 @@ const envSchema = z
     OUTBOX_INTEGRITY_KEY: optionalHexKeySchema('OUTBOX_INTEGRITY_KEY'),
     OUTBOX_INTEGRITY_KEYS_JSON: optionalHexKeyRingSchema('OUTBOX_INTEGRITY_KEYS_JSON'),
     AUDIT_RETENTION_DAYS: z.string().optional(),
+    AUDIT_CHECKPOINT_INTERVAL: z.string().optional(),
     BACKUP_ENCRYPTION_KEYS_JSON: z.string().optional(),
     BACKUP_ACTIVE_KEY_ID: z.string().optional(),
     BACKUP_OFFSITE_DIR: z.string().optional(),
+    BACKUP_RETENTION_DAYS: z.string().optional(),
+    BACKUP_MIN_RECOVERY_COPIES: z.string().optional(),
+    BACKUP_MAX_AGE_MINUTES: z.string().optional(),
+    BACKUP_MAX_DATABASE_BYTES: z.string().optional(),
   })
   .superRefine((data, ctx) => {
+    const validateBoundedInt = (raw, field, min, max) => {
+      if (raw === undefined || raw.trim() === '') return;
+      const parsed = Number(raw);
+      if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field],
+          message: `${field} must be an integer between ${min} and ${max}`,
+        });
+      }
+    };
+
+    // EXTERNAL_API_URL validation (optional; must be valid http/https URL when set)
+    if (data.EXTERNAL_API_URL !== undefined && data.EXTERNAL_API_URL.trim() !== '') {
+      try {
+        const parsedUrl = new URL(data.EXTERNAL_API_URL.trim());
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['EXTERNAL_API_URL'],
+            message: 'EXTERNAL_API_URL must use http: or https: protocol',
+          });
+        }
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['EXTERNAL_API_URL'],
+          message: 'EXTERNAL_API_URL must be a valid URL',
+        });
+      }
+    }
+
+    // Legacy CREDENTIAL_HMAC_KEYS validation when present
+    if (data.CREDENTIAL_HMAC_KEYS !== undefined && data.CREDENTIAL_HMAC_KEYS !== '') {
+      const legacyEntries = data.CREDENTIAL_HMAC_KEYS.split(',')
+        .map((secret) => secret.trim())
+        .filter(Boolean);
+      if (legacyEntries.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['CREDENTIAL_HMAC_KEYS'],
+          message: 'CREDENTIAL_HMAC_KEYS must contain at least one non-empty secret',
+        });
+      } else if (legacyEntries.some((secret) => Buffer.byteLength(secret, 'utf8') < 32)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['CREDENTIAL_HMAC_KEYS'],
+          message: 'CREDENTIAL_HMAC_KEYS entries must each be at least 32 bytes',
+        });
+      }
+    }
+
     // Credential HMAC key ring validation
     if (data.CREDENTIAL_HMAC_KEYS_JSON && data.CREDENTIAL_HMAC_KEYS_JSON.trim() !== '') {
       const parsed = parseJsonObject(
@@ -334,6 +392,18 @@ const envSchema = z
         message: 'BACKUP_OFFSITE_DIR must be an absolute path',
       });
     }
+
+    // Audit checkpoint interval and backup policy bounds when provided
+    validateBoundedInt(data.AUDIT_CHECKPOINT_INTERVAL, 'AUDIT_CHECKPOINT_INTERVAL', 1, 1_000_000);
+    validateBoundedInt(data.BACKUP_RETENTION_DAYS, 'BACKUP_RETENTION_DAYS', 1, 3650);
+    validateBoundedInt(data.BACKUP_MIN_RECOVERY_COPIES, 'BACKUP_MIN_RECOVERY_COPIES', 1, 1000);
+    validateBoundedInt(data.BACKUP_MAX_AGE_MINUTES, 'BACKUP_MAX_AGE_MINUTES', 1, 525_600);
+    validateBoundedInt(
+      data.BACKUP_MAX_DATABASE_BYTES,
+      'BACKUP_MAX_DATABASE_BYTES',
+      1,
+      256 * 1024 * 1024
+    );
   });
 
 // 4. Validate Environment
@@ -360,9 +430,23 @@ const { DATABASE_URL } = validation.data;
 if (!DATABASE_URL.startsWith('file:')) {
   console.warn('⚠️  Non-SQLite database detected. Ensure external DB persistence is handled.');
 } else {
-  // 5a. Extract path from file: prefix
-  const dbFilePath = DATABASE_URL.replace(/^file:/, '');
-  const absoluteDbPath = path.resolve(process.cwd(), dbFilePath);
+  // 5a. Extract path from file: prefix (strip query params & decode URI components)
+  // Relative SQLite paths are resolved against prisma/ to match Prisma, backup-db.ts, and deploy-migrations.ts.
+  const rawDbFilePath = DATABASE_URL.slice('file:'.length).split('?')[0];
+  let dbFilePath;
+  try {
+    dbFilePath = decodeURIComponent(rawDbFilePath);
+  } catch {
+    console.error('❌ CRITICAL: DATABASE_URL contains invalid URL encoding.');
+    process.exit(1);
+  }
+  if (!dbFilePath) {
+    console.error('❌ CRITICAL: DATABASE_URL does not identify a SQLite file path.');
+    process.exit(1);
+  }
+  const absoluteDbPath = path.isAbsolute(dbFilePath)
+    ? path.resolve(dbFilePath)
+    : path.resolve(process.cwd(), 'prisma', dbFilePath);
   const dbDir = path.dirname(absoluteDbPath);
   const pathSegments = dbDir.split(path.sep);
 

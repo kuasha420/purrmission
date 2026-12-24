@@ -24,6 +24,7 @@ import { createDiscordClient } from './discord/client.js';
 import { startHttpServer } from './http/server.js';
 import { getPrismaClient } from './infra/prismaClient.js';
 import { validateEncryptionConfig } from './infra/crypto.js';
+import { rateLimiter } from './infra/rateLimit.js';
 import { KeyManager } from './domain/crypto.js';
 import { StatusService } from './domain/status.js';
 import { loadAuditSecurityConfig } from './config/auditSecurity.js';
@@ -86,7 +87,7 @@ async function main(): Promise<void> {
   });
 
   logger.info('Starting HTTP server...');
-  await startHttpServer(env.APP_PORT, {
+  const httpServer = await startHttpServer(env.APP_PORT, {
     services,
     discordClient,
   });
@@ -153,10 +154,17 @@ async function main(): Promise<void> {
   logger.info('========================================');
 
   // Graceful shutdown handling
+  let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
     logger.info(`Received ${signal}, shutting down gracefully...`);
 
-    // Announce offline
+    clearInterval(cleanupInterval);
+
+    // Announce offline before closing Discord client
     try {
       await statusService.sendOfflineAnnouncement(discordClient, signal);
     } catch (err) {
@@ -167,10 +175,45 @@ async function main(): Promise<void> {
     }
 
     try {
+      outboxWorker.stop();
+      logger.info('Outbox worker stopped');
+    } catch (error) {
+      logger.error('Error stopping outbox worker during shutdown', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    try {
+      await httpServer.close();
+      logger.info('HTTP server closed');
+    } catch (error) {
+      logger.error('Error closing HTTP server during shutdown', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    try {
+      rateLimiter.stop();
+    } catch (error) {
+      logger.error('Error stopping rate limiter during shutdown', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    try {
       discordClient.destroy();
       logger.info('Discord client disconnected');
     } catch (error) {
-      logger.error('Error during shutdown', {
+      logger.error('Error disconnecting Discord client during shutdown', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    try {
+      await prisma.$disconnect();
+      logger.info('Prisma client disconnected');
+    } catch (error) {
+      logger.error('Error disconnecting Prisma client during shutdown', {
         error: error instanceof Error ? error.message : String(error),
       });
     }

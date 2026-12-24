@@ -159,8 +159,11 @@ describe('Resource API', () => {
     });
     assert.strictEqual(delRes.statusCode, 204);
 
-    const check = await services.resource.getField(resourceId, 'DEL_ME');
-    assert.strictEqual(check, null);
+    const check = await services.resource.listFieldsMetadata(resourceId);
+    assert.strictEqual(
+      check.some((field) => field.name === 'DEL_ME'),
+      false
+    );
   });
 
   it('manages Resource credentials without exposing stored digests', async () => {

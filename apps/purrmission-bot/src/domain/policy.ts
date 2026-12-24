@@ -82,12 +82,53 @@ export async function getValidGuardianAssignmentsForUser(
   discordUserId: string
 ): Promise<Guardian[]> {
   const assignments = (await repositories.guardians.findByUserId(discordUserId)) || [];
-  const validated = await Promise.all(
-    assignments.map(async (assignment) =>
-      (await isValidGuardianAssignment(repositories, assignment)) ? assignment : null
-    )
+  const ownerResourceIds = [
+    ...new Set(
+      assignments
+        .filter((assignment) => assignment.role === 'OWNER')
+        .map((assignment) => assignment.resourceId)
+    ),
+  ];
+
+  if (ownerResourceIds.length === 0) {
+    return assignments;
+  }
+
+  const environmentByResource = new Map<string, Environment | null>();
+  await Promise.all(
+    ownerResourceIds.map(async (resourceId) => {
+      environmentByResource.set(
+        resourceId,
+        await repositories.projects.findEnvironmentByResourceId(resourceId)
+      );
+    })
   );
-  return validated.filter((assignment): assignment is Guardian => assignment !== null);
+
+  const projectIds = [
+    ...new Set(
+      [...environmentByResource.values()]
+        .filter((environment): environment is Environment => environment !== null)
+        .map((environment) => environment.projectId)
+    ),
+  ];
+  const projectOwnerById = new Map<string, string | null>();
+  await Promise.all(
+    projectIds.map(async (projectId) => {
+      const project = await repositories.projects.findById(projectId);
+      projectOwnerById.set(projectId, project?.ownerId ?? null);
+    })
+  );
+
+  return assignments.filter((assignment) => {
+    if (assignment.role !== 'OWNER') {
+      return true;
+    }
+    const linkedEnv = environmentByResource.get(assignment.resourceId) ?? null;
+    if (!linkedEnv) {
+      return true;
+    }
+    return projectOwnerById.get(linkedEnv.projectId) === assignment.discordUserId;
+  });
 }
 
 /**

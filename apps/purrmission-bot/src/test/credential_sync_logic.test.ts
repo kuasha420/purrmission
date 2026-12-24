@@ -140,13 +140,6 @@ class MemResourceRepo implements ResourceRepository {
   ): Promise<Resource> {
     throw new Error('Not implemented');
   }
-  async findManyByIds(ids: string[], query?: string): Promise<Resource[]> {
-    const normalizedQuery = query?.toLowerCase();
-    return this.resources.filter(
-      (r) =>
-        ids.includes(r.id) && (!normalizedQuery || r.name.toLowerCase().includes(normalizedQuery))
-    );
-  }
   async findMetadataById(id: string): Promise<ResourceMetadata | null> {
     const resource = await this.findById(id);
     if (!resource) return null;
@@ -342,11 +335,14 @@ describe('Credential Sync Logic Smoke Test', () => {
     assert.strictEqual(ownerGuardian, true, 'Project owner should be Resource owner');
 
     // 3. Upsert Secret (as Owner)
-    await services.resource.upsertField(resource.id, 'API_KEY', 'secret-val-123');
-    const fields = await services.resource.listFields(resource.id);
+    await services.resource.setSecrets(
+      resource.id,
+      { API_KEY: 'secret-val-123' },
+      createDiscordPrincipal(ownerId)
+    );
+    const fields = await services.resource.listFieldsMetadata(resource.id);
     assert.strictEqual(fields.length, 1);
     assert.strictEqual(fields[0].name, 'API_KEY');
-    assert.strictEqual(fields[0].value, 'secret-val-123'); // value is technically encrypted in real repo, here plain
 
     // 4. Guardian Access Flow
     // 4a. Add Guardian
@@ -354,8 +350,8 @@ describe('Credential Sync Logic Smoke Test', () => {
     const isGuardian = await services.resource.isGuardian(resource.id, guardianId);
     assert.strictEqual(isGuardian, true);
 
-    // 4b. Guardian attempts to access (Simulate API Logic: call approval.findActiveApproval)
-    let activeApproval = await services.approval.findActiveApproval(
+    // 4b. Guardian attempts to access (Simulate API Logic: call approvalRequests.findActiveByRequester)
+    let activeApproval = await approvalRepo.findActiveByRequester(
       resource.id,
       guardianId,
       'secret.value.read',
@@ -376,7 +372,7 @@ describe('Credential Sync Logic Smoke Test', () => {
     const reqId = requestResult.request.id;
 
     // Verify Pending State
-    activeApproval = await services.approval.findActiveApproval(
+    activeApproval = await approvalRepo.findActiveByRequester(
       resource.id,
       guardianId,
       'secret.value.read',
@@ -389,7 +385,7 @@ describe('Credential Sync Logic Smoke Test', () => {
     await services.approval.recordDecision(reqId, 'APPROVE', createDiscordPrincipal(ownerId));
 
     // Verify Approved State
-    activeApproval = await services.approval.findActiveApproval(
+    activeApproval = await approvalRepo.findActiveByRequester(
       resource.id,
       guardianId,
       'secret.value.read',
@@ -421,7 +417,11 @@ describe('Credential Sync Logic Smoke Test', () => {
     assert.ok(env.resourceId, 'env.resourceId must be defined');
     const resourceId = env.resourceId;
 
-    await services.resource.upsertField(resourceId, 'API_KEY', 'secret-val-123');
+    await services.resource.setSecrets(
+      resourceId,
+      { API_KEY: 'secret-val-123' },
+      createDiscordPrincipal(ownerId)
+    );
 
     // 4c. Create approval request with default expiration (24h)
     const result = await services.approval.createApprovalRequest({
@@ -443,7 +443,7 @@ describe('Credential Sync Logic Smoke Test', () => {
     );
 
     // Verify active approval request is returned
-    let active = await services.approval.findActiveApproval(
+    let active = await approvalRepo.findActiveByRequester(
       resourceId,
       requesterId,
       'secret.value.read',
@@ -458,8 +458,8 @@ describe('Credential Sync Logic Smoke Test', () => {
     assert.ok(rawReq);
     rawReq.expiresAt = new Date(Date.now() - 60000); // 1 minute ago
 
-    // Verify that findActiveApproval now ignores this request because it is expired
-    active = await services.approval.findActiveApproval(
+    // Verify that findActiveByRequester now ignores this request because it is expired
+    active = await approvalRepo.findActiveByRequester(
       resourceId,
       requesterId,
       'secret.value.read',

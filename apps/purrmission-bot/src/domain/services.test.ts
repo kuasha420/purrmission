@@ -230,7 +230,6 @@ describe('ResourceService', () => {
 });
 
 describe('ApprovalService', () => {
-  let approvalService: ApprovalService;
   let mockRepositories: Repositories;
   let mockApprovalRepo: Partial<ApprovalRequestRepository>;
   let mockResourceRepo: Partial<ResourceRepository>;
@@ -261,36 +260,6 @@ describe('ApprovalService', () => {
         findEnvironmentByResourceId: mock.fn(async () => null),
       } as unknown as ProjectRepository,
     } as Repositories;
-
-    const deps: ServiceDependencies = {
-      repositories: mockRepositories,
-      audit: { log: mock.fn(async () => undefined) } as unknown as AuditService,
-    };
-    approvalService = new ApprovalService(deps);
-  });
-
-  describe('findActiveApproval', () => {
-    it('should call repository.findActiveByRequester', async () => {
-      const resourceId = 'res-1';
-      const requesterId = 'user-1';
-      const mockRequest = { id: 'req-1', status: 'PENDING' };
-
-      (mockApprovalRepo.findActiveByRequester as unknown as MockedFn).mock.mockImplementation(
-        async () => mockRequest
-      );
-
-      const result = await approvalService.findActiveApproval(resourceId, requesterId);
-
-      assert.strictEqual(result, mockRequest);
-      assert.strictEqual(
-        (mockApprovalRepo.findActiveByRequester as unknown as MockedFn).mock.calls.length,
-        1
-      );
-      assert.deepStrictEqual(
-        (mockApprovalRepo.findActiveByRequester as unknown as MockedFn).mock.calls[0].arguments,
-        [resourceId, requesterId, 'resource.view', null]
-      );
-    });
   });
 
   describe('recordDecision', () => {

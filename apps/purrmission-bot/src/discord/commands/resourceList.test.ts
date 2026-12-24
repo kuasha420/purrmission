@@ -10,12 +10,12 @@ describe('handleResourceCommand - list', () => {
   let mockContext: CommandContext;
   let replyCalls: any[] = [];
   let findByUserIdOverrides: any[] = [];
-  let findManyByIdsOverrides: any[] = [];
+  let findMetadataManyByIdsOverrides: any[] = [];
 
   beforeEach(() => {
     replyCalls = [];
     findByUserIdOverrides = [];
-    findManyByIdsOverrides = [];
+    findMetadataManyByIdsOverrides = [];
 
     mockInteraction = {
       user: { id: 'user-1' } as any,
@@ -38,7 +38,7 @@ describe('handleResourceCommand - list', () => {
         } as any,
         resources: {
           findMetadataManyByIds: async (_ids: string[]) => {
-            return findManyByIdsOverrides;
+            return findMetadataManyByIdsOverrides;
           },
         } as any,
         projects: {
@@ -58,7 +58,7 @@ describe('handleResourceCommand - list', () => {
       { resourceId: 'res-2', discordUserId: 'user-1', id: 'g2', role: 'GUARDIAN' },
     ];
 
-    findManyByIdsOverrides = [
+    findMetadataManyByIdsOverrides = [
       { id: 'res-1', name: 'Alpha Resource', mode: 'ONE_OF_N' },
       { id: 'res-2', name: 'Beta Resource', mode: 'ONE_OF_N' },
     ];
@@ -94,7 +94,7 @@ describe('handleResourceCommand - list', () => {
     ];
 
     // Resources return empty list (orphan)
-    findManyByIdsOverrides = [];
+    findMetadataManyByIdsOverrides = [];
 
     // Execute
     await handleResourceCommand(mockInteraction, mockContext);

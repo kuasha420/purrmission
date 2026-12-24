@@ -1,3 +1,5 @@
+import { pathToFileURL } from 'node:url';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import { env } from '../apps/purrmission-bot/src/config/env.js';
 import { decryptValue, encryptValue } from '../apps/purrmission-bot/src/infra/crypto.js';
 import { getPrismaClient } from '../apps/purrmission-bot/src/infra/prismaClient.js';
@@ -6,11 +8,20 @@ import { backupDatabase } from './backup-db.js';
 
 const HEX_REGEX = /^[0-9a-fA-F]{64}$/;
 
-interface RotateConfig {
+export interface RotateConfig {
   dryRun: boolean;
   batchSize: number;
   oldKey: Buffer;
   newKey: Buffer;
+}
+
+export interface RotateSummary {
+  model: string;
+  field: string;
+  scanned: number;
+  updated: number;
+  verified: number;
+  failed: number;
 }
 
 // Minimal args parser
@@ -97,14 +108,24 @@ interface ModelDelegate {
   findUnique(args: { where: { id: string } }): Promise<Record<string, unknown> | null>;
 }
 
+export class RotationRollbackError extends Error {
+  constructor(
+    message: string,
+    public readonly summaries: RotateSummary[]
+  ) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+
 async function rotateEncryptedModel(
   modelDelegate: ModelDelegate,
   modelName: string,
   encryptedFieldName: string,
   displayFieldName: string,
   config: RotateConfig
-): Promise<number> {
-  logger.info(`🔄 Processing ${modelName}...`);
+): Promise<RotateSummary> {
+  logger.info(`🔄 Processing ${modelName}.${encryptedFieldName}...`);
   const total = await modelDelegate.count();
   let processed = 0;
   let updated = 0;
@@ -119,7 +140,8 @@ async function rotateEncryptedModel(
 
     for (const item of batch) {
       try {
-        const ciphertext = item[encryptedFieldName] as string | undefined;
+        const rawValue = item[encryptedFieldName];
+        const ciphertext = typeof rawValue === 'string' ? rawValue : undefined;
         if (!ciphertext) {
           processed++;
           continue;
@@ -137,7 +159,7 @@ async function rotateEncryptedModel(
 
           if (!looksLikeV1 || isExplicitPlaintext) {
             logger.warn(
-              `⚠️  Found likely unencrypted data for ${modelName} ${item.id} (${String(item[displayFieldName])}). Encrypting now.`
+              `⚠️  Found likely unencrypted data for ${modelName}.${encryptedFieldName} ${item.id} (${String(item[displayFieldName])}). Encrypting now.`
             );
             plaintext = ciphertext;
           } else {
@@ -158,13 +180,16 @@ async function rotateEncryptedModel(
 
             // Verification
             const check = await modelDelegate.findUnique({ where: { id: String(item.id) } });
+            const checkedValue = check?.[encryptedFieldName];
             if (
-              check &&
-              decryptValue(check[encryptedFieldName] as string, config.newKey) === plaintext
+              typeof checkedValue === 'string' &&
+              decryptValue(checkedValue, config.newKey) === plaintext
             ) {
               verified++;
             } else {
-              logger.error(`❌ Verification failed for ${modelName} ${item.id}`);
+              logger.error(
+                `❌ Verification failed for ${modelName}.${encryptedFieldName} ${item.id}`
+              );
               failed++;
             }
           }
@@ -173,7 +198,7 @@ async function rotateEncryptedModel(
           verified++;
         }
       } catch (err) {
-        logger.error(`❌ Failed to process ${modelName} ${item.id}: ${err}`);
+        logger.error(`❌ Failed to process ${modelName}.${encryptedFieldName} ${item.id}: ${err}`);
         failed++;
       }
       processed++;
@@ -181,9 +206,87 @@ async function rotateEncryptedModel(
   }
 
   logger.info(
-    `✅ ${modelName}: Scanned ${processed}, Updated ${updated}, Verified ${verified}, Failed ${failed}`
+    `✅ ${modelName}.${encryptedFieldName}: Scanned ${processed}, Updated ${updated}, Verified ${verified}, Failed ${failed}`
   );
-  return failed;
+  return {
+    model: modelName,
+    field: encryptedFieldName,
+    scanned: processed,
+    updated,
+    verified,
+    failed,
+  };
+}
+
+async function runRotationTargets(
+  client: Pick<PrismaClient, 'tOTPAccount' | 'resourceField'> | Prisma.TransactionClient,
+  config: RotateConfig
+): Promise<RotateSummary[]> {
+  const summaries: RotateSummary[] = [];
+
+  // 1. Rotate TOTP Account secrets
+  summaries.push(
+    await rotateEncryptedModel(
+      client.tOTPAccount as unknown as ModelDelegate,
+      'TOTPAccount',
+      'secret',
+      'accountName',
+      config
+    )
+  );
+
+  // 2. Rotate TOTP Account backup/recovery keys
+  summaries.push(
+    await rotateEncryptedModel(
+      client.tOTPAccount as unknown as ModelDelegate,
+      'TOTPAccount',
+      'backupKey',
+      'accountName',
+      config
+    )
+  );
+
+  // 3. Rotate Resource Fields
+  summaries.push(
+    await rotateEncryptedModel(
+      client.resourceField as unknown as ModelDelegate,
+      'ResourceField',
+      'value',
+      'name',
+      config
+    )
+  );
+
+  return summaries;
+}
+
+export async function rotateAllEncryptedFields(
+  prisma: PrismaClient,
+  config: RotateConfig
+): Promise<RotateSummary[]> {
+  if (config.dryRun) {
+    const summaries = await runRotationTargets(prisma, config);
+    const totalFailures = summaries.reduce((sum, s) => sum + s.failed, 0);
+    if (totalFailures > 0) {
+      throw new RotationRollbackError(
+        `Dry-run rotation encountered ${totalFailures} failure(s).`,
+        summaries
+      );
+    }
+    return summaries;
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const summaries = await runRotationTargets(tx, config);
+    const totalFailures = summaries.reduce((sum, s) => sum + s.failed, 0);
+    if (totalFailures > 0) {
+      throw new RotationRollbackError(
+        `Rotation encountered ${totalFailures} failure(s); transaction rolled back.`,
+        summaries
+      );
+    }
+    return summaries;
+  });
 }
 
 async function main() {
@@ -207,33 +310,7 @@ async function main() {
     }
 
     const prisma = getPrismaClient();
-
-    let totalFailures = 0;
-
-    // 1. Rotate TOTP Accounts
-    totalFailures += await rotateEncryptedModel(
-      prisma.tOTPAccount,
-      'TOTPAccount',
-      'secret',
-      'accountName',
-      config
-    );
-
-    // 2. Rotate Resource Fields
-    totalFailures += await rotateEncryptedModel(
-      prisma.resourceField,
-      'ResourceField',
-      'value',
-      'name',
-      config
-    );
-
-    if (totalFailures > 0) {
-      logger.error(
-        `🚨 Rotation completed with ${totalFailures} failures. Please check logs and intervene manually.`
-      );
-      process.exit(1);
-    }
+    await rotateAllEncryptedFields(prisma, config);
 
     logger.info('✨ Rotation completed successfully.');
   } catch (error) {
@@ -242,7 +319,7 @@ async function main() {
   }
 }
 
-// Allow running directly
-if (process.argv[1] === import.meta.filename) {
+// Allow running directly (handles relative paths and symlinks cleanly)
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   main();
 }

@@ -3,6 +3,7 @@ import { logger } from '../logging/logger.js';
 interface RateLimitConfig {
   windowMs: number;
   maxRequests: number;
+  maxEntries: number;
 }
 
 interface TokenBucket {
@@ -15,6 +16,7 @@ interface TokenBucket {
  * e.g., "userId:resourceId:action"
  */
 type RateLimitKey = string;
+const DEFAULT_MAX_ENTRIES = 10_000;
 const LIMITER_CATEGORIES = new Set([
   'device-flow-initiate',
   'approve-session',
@@ -25,27 +27,58 @@ const LIMITER_CATEGORIES = new Set([
   'approval-create',
 ]);
 
-/** Return only the operation category; limiter keys can contain credentials or subject IDs. */
-function limiterCategory(key: RateLimitKey): string {
-  const parts = key.split(':');
-  const candidate = parts.length === 2 ? parts[0] : parts.at(-1);
-  return candidate && LIMITER_CATEGORIES.has(candidate) ? candidate : 'unknown';
+/** Return only the operation category; limiter keys can contain credentials, IPs, or subject IDs. */
+export function limiterCategory(key: RateLimitKey): string {
+  if (key.startsWith('req:2fa:')) {
+    return 'get-2fa';
+  }
+  const firstColon = key.indexOf(':');
+  if (firstColon > 0) {
+    const prefix = key.slice(0, firstColon);
+    if (LIMITER_CATEGORIES.has(prefix)) {
+      return prefix;
+    }
+  }
+  const lastColon = key.lastIndexOf(':');
+  if (lastColon !== -1) {
+    const suffix = key.slice(lastColon + 1);
+    if (LIMITER_CATEGORIES.has(suffix)) {
+      return suffix;
+    }
+  }
+  return 'unknown';
 }
 
 export class RateLimiter {
   private buckets: Map<RateLimitKey, TokenBucket> = new Map();
   private config: RateLimitConfig;
+  private cleanupInterval: NodeJS.Timeout | null = null;
 
   /**
    * @param windowMs - Time window in milliseconds
    * @param maxRequests - Max requests allowed in the window
+   * @param maxEntries - Maximum number of tracked buckets before evicting oldest entries
    */
-  constructor(windowMs: number = 60000, maxRequests: number = 10) {
-    this.config = { windowMs, maxRequests };
+  constructor(
+    windowMs: number = 60000,
+    maxRequests: number = 10,
+    maxEntries: number = DEFAULT_MAX_ENTRIES
+  ) {
+    this.config = { windowMs, maxRequests, maxEntries: Math.max(1, Math.floor(maxEntries)) };
 
     // Cleanup interval to remove stale buckets
-    const interval = setInterval(() => this.cleanup(), 60000 * 5); // Every 5 min
-    interval.unref(); // Allow process to exit if only the interval is active
+    this.cleanupInterval = setInterval(() => this.cleanup(), 60000 * 5); // Every 5 min
+    this.cleanupInterval.unref(); // Allow process to exit if only the interval is active
+  }
+
+  /**
+   * Stop the background cleanup interval. Safe to call multiple times.
+   */
+  stop(): void {
+    if (this.cleanupInterval !== null) {
+      clearInterval(this.cleanupInterval);
+      this.cleanupInterval = null;
+    }
   }
 
   /**
@@ -58,6 +91,14 @@ export class RateLimiter {
     let bucket = this.buckets.get(key);
 
     if (!bucket) {
+      if (this.buckets.size >= this.config.maxEntries) {
+        this.cleanup(now);
+        while (this.buckets.size >= this.config.maxEntries) {
+          const oldestKey = this.buckets.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.buckets.delete(oldestKey);
+        }
+      }
       bucket = {
         tokens: this.config.maxRequests,
         lastRefill: now,
@@ -100,8 +141,7 @@ export class RateLimiter {
     }
   }
 
-  private cleanup(): void {
-    const now = Date.now();
+  private cleanup(now: number = Date.now()): void {
     for (const [key, bucket] of this.buckets.entries()) {
       if (now - bucket.lastRefill > this.config.windowMs * 2) {
         this.buckets.delete(key);
