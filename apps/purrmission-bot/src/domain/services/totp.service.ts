@@ -16,7 +16,12 @@ import { AuditService } from '../audit.js';
 import { AccessDeniedError, ForbiddenError } from '../auth.js';
 import { ResourceNotFoundError, ConflictError, NotFoundError } from '../errors.js';
 import { hasCapability } from '../policy.js';
-import { authFamilyForPrincipal, createDiscordPrincipal, validatePrincipal } from '../principal.js';
+import {
+  audienceForPrincipal,
+  authFamilyForPrincipal,
+  createDiscordPrincipal,
+  validatePrincipal,
+} from '../principal.js';
 import { generateTOTPCode } from '../totp.js';
 import { resolveTargetVersions } from '../target_versions.js';
 import { correlationStorage } from '../../logging/correlationContext.js';
@@ -372,6 +377,130 @@ export class TotpService {
     });
   }
 
+  /**
+   * Read metadata for a personal TOTP account without decrypting seed or backup material.
+   * Returns null if missing or caller is not the personal TOTP owner (anti-enumeration).
+   */
+  async getTOTPAccountMetadata(
+    totpAccountId: string,
+    principal: Principal
+  ): Promise<TOTPAccountMetadata | null> {
+    if (!validatePrincipal(principal).valid) {
+      throw new ForbiddenError('Authenticated TOTP custody principal is invalid.');
+    }
+    const account = await this.deps.repositories.totp.findMetadataById(totpAccountId);
+    if (!account || account.ownerDiscordUserId !== principal.subjectId) {
+      return null;
+    }
+    const decision = await hasCapability(this.deps.repositories, principal, 'totp.metadata.read', {
+      totpAccountId,
+    });
+    if (!decision.allowed || !decision.authoritySources.includes('TOTP_OWNER')) {
+      return null;
+    }
+    return account;
+  }
+
+  /**
+   * Update non-sensitive personal TOTP account metadata (accountName, issuer) without
+   * decrypting the seed or backup key.
+   */
+  async updateTOTPAccountMetadata(
+    totpAccountId: string,
+    data: { accountName?: string; issuer?: string | null },
+    principal: Principal
+  ): Promise<TOTPAccountMetadata> {
+    if (!validatePrincipal(principal).valid) {
+      throw new ForbiddenError('Authenticated TOTP custody principal is invalid.');
+    }
+    const existing = await this.deps.repositories.totp.findMetadataById(totpAccountId);
+    if (!existing || existing.ownerDiscordUserId !== principal.subjectId) {
+      throw new NotFoundError('TOTP account not found');
+    }
+    const authority = await hasCapability(
+      this.deps.repositories,
+      principal,
+      'totp.account.manage',
+      { totpAccountId }
+    );
+    if (!authority.allowed || authority.decisionCode !== 'ALLOW') {
+      throw new ForbiddenError(authority.safeExplanation);
+    }
+
+    return this.runTransaction(async (tx) => {
+      const updated = await this.deps.repositories.totp.updateMetadata(totpAccountId, data, tx);
+      await this.audit.log(
+        {
+          eventFamily: 'TOTP_LIFECYCLE',
+          eventType: 'TOTP_ACCOUNT_UPDATE',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'totp.account.update',
+          outcomeCode: 'SUCCESS',
+          capability: 'totp.account.manage',
+          decisionCode: 'ALLOW',
+          reasonCode: 'OWNER',
+          authoritySources: ['TOTP_OWNER'],
+          targetType: 'TOTP_ACCOUNT',
+          targetId: updated.id,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          payload: { accountName: updated.accountName },
+        },
+        tx
+      );
+      return updated;
+    });
+  }
+
+  /**
+   * Delete a personal TOTP account atomically with required audit logging.
+   */
+  async deleteTOTPAccount(totpAccountId: string, principal: Principal): Promise<void> {
+    if (!validatePrincipal(principal).valid) {
+      throw new ForbiddenError('Authenticated TOTP custody principal is invalid.');
+    }
+    const existing = await this.deps.repositories.totp.findMetadataById(totpAccountId);
+    if (!existing || existing.ownerDiscordUserId !== principal.subjectId) {
+      throw new NotFoundError('TOTP account not found');
+    }
+    const authority = await hasCapability(
+      this.deps.repositories,
+      principal,
+      'totp.account.manage',
+      { totpAccountId }
+    );
+    if (!authority.allowed || authority.decisionCode !== 'ALLOW') {
+      throw new ForbiddenError(authority.safeExplanation);
+    }
+
+    await this.runTransaction(async (tx) => {
+      await this.deps.repositories.totp.deleteById(totpAccountId, tx);
+      await this.audit.log(
+        {
+          eventFamily: 'TOTP_LIFECYCLE',
+          eventType: 'TOTP_ACCOUNT_DELETE',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'totp.account.delete',
+          outcomeCode: 'SUCCESS',
+          capability: 'totp.account.manage',
+          decisionCode: 'ALLOW',
+          reasonCode: 'OWNER',
+          authoritySources: ['TOTP_OWNER'],
+          targetType: 'TOTP_ACCOUNT',
+          targetId: totpAccountId,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          payload: { accountName: existing.accountName },
+        },
+        tx
+      );
+    });
+  }
+
   /** Update personal TOTP metadata without ever putting recovery material in audit or logs. */
   async updateTOTPAccount(account: TOTPAccount, principal: Principal): Promise<TOTPAccount> {
     if (!validatePrincipal(principal).valid) {
@@ -676,7 +805,7 @@ export class TotpService {
       }
 
       const authFamily = authFamilyForPrincipal(userPrincipal);
-      const audience = userPrincipal.audience || 'purrmission-bot';
+      const audience = audienceForPrincipal(userPrincipal);
 
       const approvalService = this.deps.approval;
       if (!approvalService) {

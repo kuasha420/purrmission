@@ -30,6 +30,36 @@ export function registerErrorHandler(server: FastifyInstance): void {
     const err = error as Error & { name?: string; message?: string; code?: string };
     const errCode = error instanceof DomainError ? error.code : err.code;
 
+    if (errCode === 'AMBIGUOUS_AUTHENTICATION') {
+      return reply
+        .header('Cache-Control', 'no-store')
+        .status(401)
+        .send({ error: 'AMBIGUOUS_AUTHENTICATION', message: err.message });
+    }
+    if (errCode === 'RECENT_AUTH_REQUIRED') {
+      return reply
+        .header('Cache-Control', 'no-store')
+        .status(403)
+        .send({ error: 'RECENT_AUTH_REQUIRED', message: err.message });
+    }
+    if (errCode === 'OAUTH_NOT_CONFIGURED') {
+      return reply
+        .header('Cache-Control', 'no-store')
+        .status(503)
+        .send({ error: 'OAUTH_NOT_CONFIGURED', message: err.message });
+    }
+    if (errCode === 'OAUTH_ERROR') {
+      return reply
+        .header('Cache-Control', 'no-store')
+        .status(401)
+        .send({ error: 'oauth_error', message: err.message });
+    }
+    if (errCode === 'OAUTH_IDENTITY_MISMATCH') {
+      return reply
+        .header('Cache-Control', 'no-store')
+        .status(403)
+        .send({ error: 'oauth_identity_mismatch', message: err.message });
+    }
     if (errCode === 'CONFLICT') {
       return reply.status(409).send({ error: 'conflict', message: err.message });
     }

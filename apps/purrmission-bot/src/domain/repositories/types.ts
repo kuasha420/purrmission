@@ -12,6 +12,7 @@ import type { OutboxRepository } from './outbox.repository.js';
 import type { ProjectRepository } from './project.repository.js';
 import type { ResourceRepository } from './resource.repository.js';
 import type { TOTPRepository } from './totp.repository.js';
+import type { WebSessionRepository } from './web-session.repository.js';
 
 /**
  * Container for all repositories.
@@ -32,4 +33,5 @@ export interface Repositories {
   credentials: CredentialRepository;
   approvalGrants: ApprovalGrantRepository;
   callbackDestinations: CallbackDestinationRepository;
+  webSessions: WebSessionRepository;
 }

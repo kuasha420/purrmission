@@ -6,6 +6,7 @@
 
 ## Key Features
 
+- **Web Dashboard (`apps/purrmission-web`)**: Same-origin React SPA served by Fastify with Discord OAuth2 sessions, live SSE approval queues, metadata-only secret browsing with explicit reveals, personal-custody TOTP management, and scoped audit log exploration
 - **Credential Sync (Pawthy CLI)**: Securely sync environment variables between local dev and central store
 - **Consent-bound 2FA / TOTP**: Personal custody with explicit, versioned Resource links
 - **Approval Chains**: Guardian-based approval for protected resource access

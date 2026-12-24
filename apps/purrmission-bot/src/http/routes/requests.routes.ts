@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
+import { DEV_SESSION_COOKIE_NAME, PROD_SESSION_COOKIE_NAME } from '../../config/webAuth.js';
 import { AccessDeniedError } from '../../domain/auth.js';
 import { ForbiddenError } from '../../domain/errors.js';
+import { audienceForPrincipal, authFamilyForPrincipal } from '../../domain/principal.js';
 import type { Services } from '../../domain/services.js';
 import { logger } from '../../logging/logger.js';
 import { extractPrincipal, type AuthenticateHook } from '../auth.js';
@@ -70,14 +72,29 @@ export function registerRequestRoutes(
   server.post<{ Body: CreateRequestBody }>('/api/requests', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const rawBody = (request.body || {}) as Record<string, unknown>;
-    const hasAuthHeader = request.headers.authorization !== undefined;
+    const hasAuthHeader =
+      request.headers.authorization !== undefined && request.headers.authorization.trim() !== '';
+    const webConfig = services.webAuth.getConfig();
+    const sessionCookieName = webConfig?.sessionCookieName;
+    const hasSessionCookie = Boolean(
+      request.cookies &&
+      ((sessionCookieName && request.cookies[sessionCookieName]) ||
+        request.cookies[PROD_SESSION_COOKIE_NAME] ||
+        request.cookies[DEV_SESSION_COOKIE_NAME])
+    );
     const hasApiKey = rawBody.apiKey !== undefined;
 
     // Reject ambiguous dual authentication (KB §7.2)
-    if (hasAuthHeader && hasApiKey) {
+    if ((hasAuthHeader || hasSessionCookie) && hasApiKey) {
       return reply.header('Cache-Control', 'no-store').status(401).send({
         error: 'AMBIGUOUS_AUTHENTICATION',
-        message: 'Cannot supply both Authorization header and body.apiKey.',
+        message: 'Cannot supply both authenticated user credentials and body.apiKey.',
+      });
+    }
+    if (hasAuthHeader && hasSessionCookie) {
+      return reply.header('Cache-Control', 'no-store').status(401).send({
+        error: 'AMBIGUOUS_AUTHENTICATION',
+        message: 'Cannot present both session cookie and Authorization header.',
       });
     }
 
@@ -96,8 +113,8 @@ export function registerRequestRoutes(
       });
     }
 
-    // Authenticated Bearer path (PAWTHY_TOKEN, audience: 'cli')
-    if (hasAuthHeader) {
+    // Authenticated human path (WEB_SESSION, WEB_BEARER, or PAWTHY_TOKEN)
+    if (hasAuthHeader || hasSessionCookie) {
       await authenticate(request, reply);
       const parseResult = createBearerRequestSchema.safeParse(request.body);
       if (!parseResult.success) {
@@ -144,8 +161,8 @@ export function registerRequestRoutes(
           reason: body.reason,
           idempotencyKey: body.idempotencyKey,
           expiresInMs: body.expiresInMs,
-          authFamily: 'PAWTHY_CLI',
-          audience: principal.audience ?? 'cli',
+          authFamily: authFamilyForPrincipal(principal),
+          audience: audienceForPrincipal(principal),
         },
         request.correlationId
       );

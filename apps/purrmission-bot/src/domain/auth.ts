@@ -6,7 +6,7 @@ import { computeAllKeyedDigestCandidates, computeKeyedDigestRecord, KeyManager }
 import { rateLimiter } from '../infra/rateLimit.js';
 import { AuditService } from './audit.js';
 import { correlationStorage } from '../logging/correlationContext.js';
-import { validatePrincipal } from './principal.js';
+import { isHumanPrincipalType, validatePrincipal } from './principal.js';
 import { ForbiddenError } from './errors.js';
 import type { Prisma } from '@prisma/client';
 
@@ -347,6 +347,24 @@ export class AuthService {
   }
 
   /**
+   * Lightweight read-only liveness check for long-lived streams (e.g. SSE).
+   * Verifies that a credential still exists, is not revoked, and has not expired.
+   */
+  async isCredentialActive(credentialId: string, now: Date = new Date()): Promise<boolean> {
+    const credential = await this.credentialRepo.findById(credentialId);
+    if (!credential) {
+      return false;
+    }
+    if (credential.revokedAt !== null) {
+      return false;
+    }
+    if (credential.expiresAt !== null && credential.expiresAt <= now) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * Validates a token and returns a fully-constructed Principal.
    */
   async validateToken(
@@ -486,12 +504,19 @@ export class AuthService {
 
   private assertCanManageOwnCredentials(principal: Principal): void {
     const validation = validatePrincipal(principal);
-    if (!validation.valid || principal.type !== 'PAWTHY_TOKEN') {
+    if (!validation.valid || !isHumanPrincipalType(principal.type)) {
       throw new ForbiddenError(
-        validation.safeExplanation ?? 'Only Pawthy tokens may manage their own credentials.'
+        validation.safeExplanation ??
+          'Only authenticated human users may manage their own Pawthy CLI credentials.'
       );
     }
-    if (!principal.scopes?.includes('token.manage-own')) {
+    if (principal.type === 'PAWTHY_TOKEN') {
+      if (!principal.scopes?.includes('token.manage-own')) {
+        throw new ForbiddenError(
+          'Credential lacks the required token.manage-own capability scope.'
+        );
+      }
+    } else if (principal.scopes && !principal.scopes.includes('token.manage-own')) {
       throw new ForbiddenError('Credential lacks the required token.manage-own capability scope.');
     }
   }

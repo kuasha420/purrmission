@@ -38,6 +38,12 @@ import type {
   TOTPLinkEnvelope,
   OutboxEvent,
   CreateOutboxEventInput,
+  WebOAuthAttempt,
+  CreateWebOAuthAttemptInput,
+  WebSession,
+  CreateWebSessionInput,
+  WebBearerToken,
+  CreateWebBearerTokenInput,
 } from './models.js';
 import type { Prisma } from '@prisma/client';
 import {
@@ -54,6 +60,7 @@ import {
   ApprovalGrantRepository,
   CallbackDestinationRepository,
   OutboxRepository,
+  WebSessionRepository,
 } from './repositories.js';
 import { containsAuditSubject, type AuditScope } from './audit.js';
 import { DuplicateError } from './errors.js';
@@ -85,6 +92,8 @@ export class InMemoryResourceRepository implements ResourceRepository {
   async update(
     id: string,
     data: {
+      name?: string;
+      mode?: Resource['mode'];
       totpAccountId?: string | null;
       totpDelegationEnvelope?: TOTPLinkEnvelope | null;
       version?: string;
@@ -98,6 +107,8 @@ export class InMemoryResourceRepository implements ResourceRepository {
     const linkChanges = 'totpAccountId' in data || 'totpDelegationEnvelope' in data;
     const updated: Resource = {
       ...resource,
+      name: data.name ?? resource.name,
+      mode: data.mode ?? resource.mode,
       totpAccountId:
         data.totpAccountId === null ? undefined : (data.totpAccountId ?? resource.totpAccountId),
       totpDelegationEnvelope:
@@ -110,6 +121,10 @@ export class InMemoryResourceRepository implements ResourceRepository {
     };
     this.resources.set(id, updated);
     return updated;
+  }
+
+  async delete(id: string): Promise<void> {
+    this.resources.delete(id);
   }
 
   async findMetadataById(id: string): Promise<ResourceMetadata | null> {
@@ -187,6 +202,21 @@ export class InMemoryGuardianRepository implements GuardianRepository {
       }
     }
     this.resources?.rotateVersion(resourceId);
+  }
+
+  async reconcileLinkedOwnerMirrors(resourceId: string, newOwnerId: string): Promise<number> {
+    let removed = 0;
+    for (const [id, guardian] of this.guardians.entries()) {
+      if (
+        guardian.resourceId === resourceId &&
+        (guardian.role === 'OWNER' || guardian.discordUserId === newOwnerId)
+      ) {
+        this.guardians.delete(id);
+        removed++;
+      }
+    }
+    this.resources?.rotateVersion(resourceId);
+    return removed;
   }
 }
 
@@ -495,6 +525,14 @@ export class InMemoryTOTPRepository implements TOTPRepository {
   async create(
     account: Omit<TOTPAccount, 'id' | 'createdAt' | 'updatedAt' | 'version'>
   ): Promise<TOTPAccount> {
+    for (const existing of this.accounts.values()) {
+      if (
+        existing.ownerDiscordUserId === account.ownerDiscordUserId &&
+        existing.accountName === account.accountName
+      ) {
+        throw new DuplicateError(`TOTP account "${account.accountName}" already exists.`);
+      }
+    }
     const newAccount: TOTPAccount = {
       ...account,
       id: crypto.randomUUID(),
@@ -527,6 +565,49 @@ export class InMemoryTOTPRepository implements TOTPRepository {
       }
     }
     return updated;
+  }
+
+  async updateMetadata(
+    id: string,
+    data: { accountName?: string; issuer?: string | null }
+  ): Promise<TOTPAccountMetadata> {
+    const existing = this.accounts.get(id);
+    if (!existing) throw new Error(`TOTP account not found: ${id}`);
+    if (data.accountName !== undefined && data.accountName !== existing.accountName) {
+      for (const candidate of this.accounts.values()) {
+        if (
+          candidate.id !== id &&
+          candidate.ownerDiscordUserId === existing.ownerDiscordUserId &&
+          candidate.accountName === data.accountName
+        ) {
+          throw new DuplicateError(`TOTP account "${data.accountName}" already exists.`);
+        }
+      }
+    }
+    const updated: TOTPAccount = {
+      ...existing,
+      accountName: data.accountName ?? existing.accountName,
+      issuer: data.issuer === null ? undefined : (data.issuer ?? existing.issuer),
+      version: crypto.randomUUID(),
+      updatedAt: new Date(),
+    };
+    this.accounts.set(id, updated);
+    if (this.resources) {
+      for (const res of this.resources.resources.values()) {
+        if (res.totpAccountId === id) {
+          this.resources.rotateVersion(res.id);
+        }
+      }
+    }
+    return {
+      id: updated.id,
+      ownerDiscordUserId: updated.ownerDiscordUserId,
+      accountName: updated.accountName,
+      issuer: updated.issuer ?? null,
+      version: updated.version,
+      createdAt: updated.createdAt,
+      updatedAt: updated.updatedAt,
+    };
   }
 
   async updateBackupKey(id: string, backupKey: string): Promise<TOTPAccountMetadata> {
@@ -1264,6 +1345,105 @@ export class InMemoryProjectRepository implements ProjectRepository {
     return this.projects.get(id) ?? null;
   }
 
+  async updateProject(
+    id: string,
+    data: { name?: string; description?: string | null }
+  ): Promise<Project> {
+    const existing = this.projects.get(id);
+    if (!existing) throw new Error(`Project not found: ${id}`);
+    const updated: Project = {
+      ...existing,
+      name: data.name ?? existing.name,
+      description: data.description !== undefined ? data.description : existing.description,
+      updatedAt: new Date(),
+    };
+    this.projects.set(id, updated);
+    return updated;
+  }
+
+  async deleteProject(id: string): Promise<void> {
+    this.projects.delete(id);
+    for (const [envId, env] of this.environments.entries()) {
+      if (env.projectId === id) {
+        this.environments.delete(envId);
+      }
+    }
+    for (const [key, member] of this.members.entries()) {
+      if (member.projectId === id) {
+        this.members.delete(key);
+      }
+    }
+  }
+
+  async transferProject(id: string, newOwnerId: string): Promise<Project> {
+    const existing = this.projects.get(id);
+    if (!existing) throw new Error(`Project not found: ${id}`);
+    this.members.delete(`${id}::${newOwnerId}`);
+    const updated: Project = {
+      ...existing,
+      ownerId: newOwnerId,
+      policyVersion: crypto.randomUUID(),
+      updatedAt: new Date(),
+    };
+    this.projects.set(id, updated);
+    return updated;
+  }
+
+  async updateMemberRole(
+    projectId: string,
+    userId: string,
+    role: ProjectMemberRole
+  ): Promise<ProjectMember | null> {
+    const key = `${projectId}::${userId}`;
+    const existing = this.members.get(key);
+    if (!existing) return null;
+    const updated: ProjectMember = {
+      ...existing,
+      role,
+      updatedAt: new Date(),
+    };
+    this.members.set(key, updated);
+    const p = this.projects.get(projectId);
+    if (p) {
+      p.policyVersion = crypto.randomUUID();
+    }
+    return updated;
+  }
+
+  async updateEnvironment(
+    projectId: string,
+    envId: string,
+    data: { name?: string; slug?: string }
+  ): Promise<Environment> {
+    const existing = this.environments.get(envId);
+    if (!existing || existing.projectId !== projectId) {
+      throw new Error(`Environment not found: ${envId}`);
+    }
+    if (data.slug !== undefined && data.slug !== existing.slug) {
+      const conflict = await this.findEnvironment(projectId, data.slug);
+      if (conflict && conflict.id !== envId) {
+        throw new DuplicateError(
+          `Environment with slug "${data.slug}" already exists in this project.`
+        );
+      }
+    }
+    const updated: Environment = {
+      ...existing,
+      name: data.name ?? existing.name,
+      slug: data.slug ?? existing.slug,
+      updatedAt: new Date(),
+    };
+    this.environments.set(envId, updated);
+    return updated;
+  }
+
+  async deleteEnvironment(projectId: string, envId: string): Promise<void> {
+    const existing = this.environments.get(envId);
+    if (existing && existing.projectId === projectId) {
+      this.environments.delete(envId);
+    }
+  }
+
   async listProjectsByOwner(ownerId: string): Promise<Project[]> {
     return Array.from(this.projects.values()).filter((p) => p.ownerId === ownerId);
   }
@@ -1332,7 +1512,10 @@ export class InMemoryProjectRepository implements ProjectRepository {
     return env;
   }
 
-  async listEnvironments(projectId: string): Promise<Environment[]> {
+  async listEnvironments(
+    projectId: string,
+    _tx?: Prisma.TransactionClient
+  ): Promise<Environment[]> {
     return Array.from(this.environments.values()).filter((e) => e.projectId === projectId);
   }
 
@@ -1431,6 +1614,19 @@ export class InMemoryCredentialRepository implements CredentialRepository {
       cred.revokedReason = reason;
       cred.version = crypto.randomUUID();
     }
+  }
+
+  async revokeByTarget(targetType: string, targetId: string, reason: string): Promise<number> {
+    let count = 0;
+    for (const cred of this.credentials.values()) {
+      if (cred.targetType === targetType && cred.targetId === targetId && !cred.revokedAt) {
+        cred.revokedAt = new Date();
+        cred.revokedReason = reason;
+        cred.version = crypto.randomUUID();
+        count++;
+      }
+    }
+    return count;
   }
 
   async updateLastUsed(id: string): Promise<void> {
@@ -1757,6 +1953,252 @@ export class InMemoryCallbackDestinationRepository implements CallbackDestinatio
   }
 }
 
+export class InMemoryWebSessionRepository implements WebSessionRepository {
+  public attempts: Map<string, WebOAuthAttempt> = new Map();
+  public sessions: Map<string, WebSession> = new Map();
+  public bearers: Map<string, WebBearerToken> = new Map();
+
+  async createAttempt(input: CreateWebOAuthAttemptInput): Promise<WebOAuthAttempt> {
+    for (const existing of this.attempts.values()) {
+      if (
+        existing.stateDigest === input.stateDigest ||
+        existing.attemptCookieDigest === input.attemptCookieDigest
+      ) {
+        throw new DuplicateError('Duplicate OAuth attempt digest');
+      }
+    }
+    const attempt: WebOAuthAttempt = {
+      id: input.id ?? crypto.randomUUID(),
+      stateDigest: input.stateDigest,
+      attemptCookieDigest: input.attemptCookieDigest,
+      digestKeyId: input.digestKeyId,
+      purpose: input.purpose,
+      initiatingSessionId: input.initiatingSessionId,
+      initiatingUserId: input.initiatingUserId,
+      returnTo: input.returnTo,
+      createdAt: input.createdAt ?? new Date(),
+      expiresAt: input.expiresAt,
+      consumedAt: null,
+    };
+    this.attempts.set(attempt.id, attempt);
+    return { ...attempt };
+  }
+
+  async findAttemptByStateDigest(stateDigest: string): Promise<WebOAuthAttempt | null> {
+    for (const attempt of this.attempts.values()) {
+      if (attempt.stateDigest === stateDigest) {
+        return { ...attempt };
+      }
+    }
+    return null;
+  }
+
+  async consumeAttemptAtomically(
+    stateDigest: string,
+    attemptCookieDigest: string,
+    now: Date
+  ): Promise<WebOAuthAttempt | null> {
+    for (const attempt of this.attempts.values()) {
+      if (
+        attempt.stateDigest === stateDigest &&
+        attempt.attemptCookieDigest === attemptCookieDigest &&
+        attempt.consumedAt === null &&
+        attempt.expiresAt > now
+      ) {
+        attempt.consumedAt = now;
+        return { ...attempt };
+      }
+    }
+    return null;
+  }
+
+  async pruneExpiredAttempts(now = new Date()): Promise<number> {
+    let count = 0;
+    for (const [id, attempt] of this.attempts.entries()) {
+      if (attempt.expiresAt <= now || attempt.consumedAt !== null) {
+        this.attempts.delete(id);
+        count++;
+      }
+    }
+    return count;
+  }
+
+  async createSession(input: CreateWebSessionInput): Promise<WebSession> {
+    for (const existing of this.sessions.values()) {
+      if (existing.secretDigest === input.secretDigest) {
+        throw new DuplicateError('Duplicate web session digest');
+      }
+    }
+    const session: WebSession = {
+      id: input.id ?? crypto.randomUUID(),
+      discordUserId: input.discordUserId,
+      discordUsername: input.discordUsername,
+      discordGlobalName: input.discordGlobalName,
+      discordAvatar: input.discordAvatar,
+      secretDigest: input.secretDigest,
+      digestKeyId: input.digestKeyId,
+      csrfVersion: input.csrfVersion,
+      createdAt: input.createdAt,
+      lastSeenAt: input.lastSeenAt,
+      idleExpiresAt: input.idleExpiresAt,
+      absoluteExpiresAt: input.absoluteExpiresAt,
+      recentAuthAt: input.recentAuthAt,
+      revokedAt: input.revokedAt ?? null,
+      revokedReason: input.revokedReason ?? null,
+      deviceLabel: input.deviceLabel,
+      lastUsedIp: input.lastUsedIp,
+    };
+    this.sessions.set(session.id, session);
+    return { ...session };
+  }
+
+  async findSessionById(id: string): Promise<WebSession | null> {
+    const found = this.sessions.get(id);
+    return found ? { ...found } : null;
+  }
+
+  async findSessionBySecretDigest(secretDigest: string): Promise<WebSession | null> {
+    for (const session of this.sessions.values()) {
+      if (session.secretDigest === secretDigest) {
+        return { ...session };
+      }
+    }
+    return null;
+  }
+
+  async listSessionsByUserId(discordUserId: string): Promise<WebSession[]> {
+    return Array.from(this.sessions.values())
+      .filter((s) => s.discordUserId === discordUserId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((s) => ({ ...s }));
+  }
+
+  async touchSession(
+    id: string,
+    lastSeenAt: Date,
+    idleExpiresAt: Date,
+    lastUsedIp?: string | null
+  ): Promise<void> {
+    const session = this.sessions.get(id);
+    if (session && !session.revokedAt) {
+      session.lastSeenAt = lastSeenAt;
+      session.idleExpiresAt = idleExpiresAt;
+      if (lastUsedIp !== undefined) {
+        session.lastUsedIp = lastUsedIp;
+      }
+    }
+  }
+
+  async updateSessionDigest(id: string, secretDigest: string, digestKeyId: string): Promise<void> {
+    const session = this.sessions.get(id);
+    if (session) {
+      session.secretDigest = secretDigest;
+      session.digestKeyId = digestKeyId;
+    }
+  }
+
+  async revokeSessionWithBearers(
+    sessionId: string,
+    reason: string,
+    now: Date
+  ): Promise<{ sessionRevoked: boolean; revokedBearerCount: number }> {
+    const session = this.sessions.get(sessionId);
+    let sessionRevoked = false;
+    if (session && !session.revokedAt) {
+      session.revokedAt = now;
+      session.revokedReason = reason;
+      sessionRevoked = true;
+    }
+    let revokedBearerCount = 0;
+    for (const bearer of this.bearers.values()) {
+      if (bearer.parentSessionId === sessionId && !bearer.revokedAt) {
+        bearer.revokedAt = now;
+        bearer.revokedReason = `parent-session:${reason}`;
+        revokedBearerCount++;
+      }
+    }
+    return { sessionRevoked, revokedBearerCount };
+  }
+
+  async pruneExpiredSessions(now = new Date()): Promise<number> {
+    let count = 0;
+    for (const [id, session] of this.sessions.entries()) {
+      if (session.absoluteExpiresAt <= now) {
+        this.sessions.delete(id);
+        for (const [bearerId, bearer] of this.bearers.entries()) {
+          if (bearer.parentSessionId === id) {
+            this.bearers.delete(bearerId);
+          }
+        }
+        count++;
+      }
+    }
+    return count;
+  }
+
+  async createBearerToken(input: CreateWebBearerTokenInput): Promise<WebBearerToken> {
+    for (const existing of this.bearers.values()) {
+      if (existing.secretDigest === input.secretDigest) {
+        throw new DuplicateError('Duplicate web bearer digest');
+      }
+    }
+    const bearer: WebBearerToken = {
+      id: input.id ?? crypto.randomUUID(),
+      parentSessionId: input.parentSessionId,
+      discordUserId: input.discordUserId,
+      secretDigest: input.secretDigest,
+      digestKeyId: input.digestKeyId,
+      audience: input.audience,
+      createdAt: input.createdAt ?? new Date(),
+      expiresAt: input.expiresAt,
+      lastUsedAt: null,
+      revokedAt: null,
+      revokedReason: null,
+    };
+    this.bearers.set(bearer.id, bearer);
+    return { ...bearer };
+  }
+
+  async findBearerById(id: string): Promise<WebBearerToken | null> {
+    const found = this.bearers.get(id);
+    return found ? { ...found } : null;
+  }
+
+  async findBearerBySecretDigest(secretDigest: string): Promise<WebBearerToken | null> {
+    for (const bearer of this.bearers.values()) {
+      if (bearer.secretDigest === secretDigest) {
+        return { ...bearer };
+      }
+    }
+    return null;
+  }
+
+  async updateBearerLastUsed(id: string, lastUsedAt: Date): Promise<void> {
+    const bearer = this.bearers.get(id);
+    if (bearer && !bearer.revokedAt) {
+      bearer.lastUsedAt = lastUsedAt;
+    }
+  }
+
+  async updateBearerDigest(id: string, secretDigest: string, digestKeyId: string): Promise<void> {
+    const bearer = this.bearers.get(id);
+    if (bearer) {
+      bearer.secretDigest = secretDigest;
+      bearer.digestKeyId = digestKeyId;
+    }
+  }
+
+  async revokeBearerToken(id: string, reason: string, now: Date): Promise<boolean> {
+    const bearer = this.bearers.get(id);
+    if (bearer && !bearer.revokedAt) {
+      bearer.revokedAt = now;
+      bearer.revokedReason = reason;
+      return true;
+    }
+    return false;
+  }
+}
+
 /**
  * Create in-memory repositories for tests.
  */
@@ -1773,6 +2215,7 @@ export function createInMemoryRepositories(): Repositories {
   const credentials = new InMemoryCredentialRepository();
   const approvalGrants = new InMemoryApprovalGrantRepository();
   const callbackDestinations = new InMemoryCallbackDestinationRepository();
+  const webSessions = new InMemoryWebSessionRepository();
 
   return {
     transaction: async (callback) => {
@@ -1802,5 +2245,6 @@ export function createInMemoryRepositories(): Repositories {
     credentials,
     approvalGrants,
     callbackDestinations,
+    webSessions,
   };
 }

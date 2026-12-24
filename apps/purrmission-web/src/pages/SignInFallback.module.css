@@ -1,0 +1,56 @@
+@layer components {
+  .stage {
+    min-block-size: 100dvb;
+    display: grid;
+    place-items: center;
+    padding: var(--space-6);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+  }
+
+  .panel {
+    inline-size: min(32rem, 100%);
+    padding: var(--space-8);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background-color: var(--color-surface);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+  }
+
+  .title {
+    font-size: clamp(2rem, 4vw, 2.75rem);
+    font-weight: 700;
+    line-height: 1.05;
+    letter-spacing: -0.03em;
+    color: var(--color-ink);
+  }
+
+  .copy {
+    font-size: var(--text-body);
+    color: var(--color-ink-muted);
+    max-inline-size: 46ch;
+  }
+
+  .cta {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 2.75rem;
+    padding-inline: var(--space-5);
+    border-radius: var(--radius-md);
+    background-color: var(--color-accent);
+    color: var(--color-accent-ink);
+    font-size: var(--text-body);
+    font-weight: 600;
+    transition-property: background-color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .cta:hover {
+    background-color: var(--color-accent-hover);
+  }
+}

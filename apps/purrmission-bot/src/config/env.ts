@@ -48,6 +48,23 @@ const coreSchema = z.object({
 
   // Database Configuration
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
+
+  // Optional Discord Web OAuth / Session Configuration (validated strictly by loadWebAuthConfig)
+  DISCORD_CLIENT_SECRET: z.string().min(1).optional(),
+  DISCORD_OAUTH_REDIRECT_URI: z.string().url().optional(),
+  PURRMISSION_WEB_ORIGIN: z.string().url().optional(),
+  WEB_SESSION_IDLE_TTL_SECONDS: z.coerce.number().int().min(1).max(1800).optional(),
+  WEB_SESSION_ABSOLUTE_TTL_SECONDS: z.coerce.number().int().min(1).max(43200).optional(),
+  WEB_OAUTH_ATTEMPT_TTL_SECONDS: z.coerce.number().int().min(1).max(600).optional(),
+  WEB_SESSION_DIGEST_KEY: z.string().optional(),
+  WEB_SESSION_DIGEST_KEY_ID: z.string().optional(),
+  WEB_SESSION_DIGEST_KEYS_JSON: z.string().optional(),
+  WEB_OAUTH_ATTEMPT_KEY: z.string().optional(),
+  WEB_OAUTH_ATTEMPT_KEY_ID: z.string().optional(),
+  WEB_OAUTH_ATTEMPT_KEYS_JSON: z.string().optional(),
+  WEB_CSRF_HMAC_KEY: z.string().optional(),
+  WEB_CSRF_HMAC_KEY_ID: z.string().optional(),
+  WEB_CSRF_HMAC_KEYS_JSON: z.string().optional(),
 });
 
 const encryptionSchema = z.object({

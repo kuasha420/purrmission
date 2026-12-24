@@ -1,4 +1,9 @@
-import { ProjectRepository } from './repositories.js';
+import {
+  ProjectRepository,
+  type CredentialRepository,
+  type GuardianRepository,
+  type ResourceRepository,
+} from './repositories.js';
 import {
   Project,
   Environment,
@@ -11,6 +16,7 @@ import {
 } from './models.js';
 import { type Prisma } from '@prisma/client';
 import { AuditService } from './audit.js';
+import { correlationStorage } from '../logging/correlationContext.js';
 
 export class ProjectService {
   constructor(
@@ -25,7 +31,12 @@ export class ProjectService {
     private readonly audit: AuditService,
     private readonly transaction: <T>(
       callback: (tx: Prisma.TransactionClient) => Promise<T>
-    ) => Promise<T>
+    ) => Promise<T>,
+    private readonly extraRepos?: {
+      resources?: ResourceRepository;
+      guardians?: GuardianRepository;
+      credentials?: CredentialRepository;
+    }
   ) {
     if (!audit) throw new TypeError('ProjectService requires an audit dependency.');
   }
@@ -91,6 +102,122 @@ export class ProjectService {
 
   async getProject(id: string): Promise<Project | null> {
     return this.projectRepo.findById(id);
+  }
+
+  async updateProject(
+    id: string,
+    data: { name?: string; description?: string | null },
+    principal: Principal
+  ): Promise<Project> {
+    return this.runTransaction(async (tx) => {
+      const updated = await this.projectRepo.updateProject(id, data, tx);
+      await this.audit.log(
+        {
+          eventFamily: 'PROJECT_MEMBERSHIP',
+          eventType: 'PROJECT_UPDATE',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'project.update',
+          outcomeCode: 'SUCCESS',
+          capability: 'project.update',
+          decisionCode: 'ALLOW',
+          reasonCode: 'OWNER',
+          authoritySources: ['PROJECT_OWNER'],
+          targetType: 'PROJECT',
+          targetId: id,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          projectId: id,
+          payload: {},
+        },
+        tx
+      );
+      return updated;
+    });
+  }
+
+  async deleteProject(id: string, principal: Principal): Promise<void> {
+    await this.runTransaction(async (tx) => {
+      const environments = await this.projectRepo.listEnvironments(id, tx);
+      const linkedResourceIds = environments.flatMap((env) =>
+        env.resourceId ? [env.resourceId] : []
+      );
+      await this.projectRepo.deleteProject(id, tx);
+      for (const resourceId of linkedResourceIds) {
+        if (this.extraRepos?.credentials) {
+          await this.extraRepos.credentials.revokeByTarget(
+            'RESOURCE',
+            resourceId,
+            'Parent project deleted',
+            tx
+          );
+        }
+        if (this.extraRepos?.resources) {
+          await this.extraRepos.resources.delete(resourceId, tx);
+        }
+      }
+      await this.audit.log(
+        {
+          eventFamily: 'PROJECT_MEMBERSHIP',
+          eventType: 'PROJECT_DELETE',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'project.delete',
+          outcomeCode: 'SUCCESS',
+          capability: 'project.delete',
+          decisionCode: 'ALLOW',
+          reasonCode: 'OWNER',
+          authoritySources: ['PROJECT_OWNER'],
+          targetType: 'PROJECT',
+          targetId: id,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          projectId: id,
+          payload: {},
+        },
+        tx
+      );
+    });
+  }
+
+  async transferProject(id: string, newOwnerId: string, principal: Principal): Promise<Project> {
+    return this.runTransaction(async (tx) => {
+      const environments = await this.projectRepo.listEnvironments(id, tx);
+      const linkedResourceIds = environments.flatMap((env) =>
+        env.resourceId ? [env.resourceId] : []
+      );
+      const transferred = await this.projectRepo.transferProject(id, newOwnerId, tx);
+      for (const resourceId of linkedResourceIds) {
+        if (this.extraRepos?.guardians) {
+          await this.extraRepos.guardians.reconcileLinkedOwnerMirrors(resourceId, newOwnerId, tx);
+        }
+      }
+      await this.audit.log(
+        {
+          eventFamily: 'PROJECT_MEMBERSHIP',
+          eventType: 'PROJECT_TRANSFER',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'project.transfer',
+          outcomeCode: 'SUCCESS',
+          capability: 'project.transfer',
+          decisionCode: 'ALLOW',
+          reasonCode: 'OWNER',
+          authoritySources: ['PROJECT_OWNER'],
+          targetType: 'PROJECT',
+          targetId: id,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          projectId: id,
+          payload: { newOwnerId },
+        },
+        tx
+      );
+      return transferred;
+    });
   }
 
   async createEnvironment(
@@ -159,6 +286,130 @@ export class ProjectService {
 
   async getEnvironmentById(projectId: string, envId: string): Promise<Environment | null> {
     return this.projectRepo.getEnvironmentById(projectId, envId);
+  }
+
+  async findEnvironmentByResourceId(resourceId: string): Promise<Environment | null> {
+    return this.projectRepo.findEnvironmentByResourceId(resourceId);
+  }
+
+  async updateEnvironment(
+    projectId: string,
+    envId: string,
+    data: { name?: string; slug?: string },
+    principal: Principal,
+    reasonCode: 'OWNER' | 'WRITER' = 'OWNER'
+  ): Promise<Environment> {
+    return this.runTransaction(async (tx) => {
+      const updated = await this.projectRepo.updateEnvironment(projectId, envId, data, tx);
+      await this.audit.log(
+        {
+          eventFamily: 'RESOURCE_CONFIGURATION',
+          eventType: 'ENVIRONMENT_UPDATE',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'environment.update',
+          outcomeCode: 'SUCCESS',
+          capability: 'environment.update',
+          decisionCode: 'ALLOW',
+          reasonCode,
+          authoritySources: [reasonCode === 'OWNER' ? 'PROJECT_OWNER' : 'PROJECT_WRITER'],
+          targetType: 'ENVIRONMENT',
+          targetId: envId,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          projectId,
+          environmentId: envId,
+          resourceId: updated.resourceId ?? null,
+          payload: { slug: updated.slug },
+        },
+        tx
+      );
+      return updated;
+    });
+  }
+
+  async deleteEnvironment(projectId: string, envId: string, principal: Principal): Promise<void> {
+    const existing = await this.projectRepo.getEnvironmentById(projectId, envId);
+    if (!existing) {
+      throw new ResourceNotFoundError('Environment not found');
+    }
+
+    await this.runTransaction(async (tx) => {
+      await this.projectRepo.deleteEnvironment(projectId, envId, tx);
+      if (existing.resourceId) {
+        if (this.extraRepos?.credentials) {
+          await this.extraRepos.credentials.revokeByTarget(
+            'RESOURCE',
+            existing.resourceId,
+            'Parent environment deleted',
+            tx
+          );
+        }
+        if (this.extraRepos?.resources) {
+          await this.extraRepos.resources.delete(existing.resourceId, tx);
+        }
+      }
+      await this.audit.log(
+        {
+          eventFamily: 'RESOURCE_CONFIGURATION',
+          eventType: 'ENVIRONMENT_DELETE',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'environment.delete',
+          outcomeCode: 'SUCCESS',
+          capability: 'environment.delete',
+          decisionCode: 'ALLOW',
+          reasonCode: 'OWNER',
+          authoritySources: ['PROJECT_OWNER'],
+          targetType: 'ENVIRONMENT',
+          targetId: envId,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          projectId,
+          environmentId: envId,
+          resourceId: existing.resourceId ?? null,
+          payload: {},
+        },
+        tx
+      );
+    });
+  }
+
+  async updateMemberRole(
+    projectId: string,
+    userId: string,
+    role: ProjectMemberRole,
+    principal: Principal
+  ): Promise<ProjectMember | null> {
+    return this.runTransaction(async (tx) => {
+      const updated = await this.projectRepo.updateMemberRole(projectId, userId, role, tx);
+      if (!updated) return null;
+      await this.audit.log(
+        {
+          eventFamily: 'PROJECT_MEMBERSHIP',
+          eventType: 'PROJECT_MEMBER_ADD',
+          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+          operation: 'project.member.update',
+          outcomeCode: 'SUCCESS',
+          capability: 'project.members.manage',
+          decisionCode: 'ALLOW',
+          reasonCode: 'OWNER',
+          authoritySources: ['PROJECT_OWNER'],
+          targetType: 'PROJECT',
+          targetId: projectId,
+          actorType: principal.type,
+          principalId: principal.id,
+          actorId: principal.subjectId,
+          authKind: principal.authKind,
+          projectId,
+          payload: { memberUserId: userId, role },
+        },
+        tx
+      );
+      return updated;
+    });
   }
 
   async addMember(

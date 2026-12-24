@@ -62,3 +62,33 @@ export class DomainAuthorizationError extends ForbiddenError {
     super(message);
   }
 }
+
+export class AmbiguousAuthenticationError extends DomainError {
+  constructor(message = 'Cannot present both session cookie and Authorization header') {
+    super('AMBIGUOUS_AUTHENTICATION', message);
+  }
+}
+
+export class RecentAuthRequiredError extends DomainError {
+  constructor(message = 'Recent authentication within the last 5 minutes is required') {
+    super('RECENT_AUTH_REQUIRED', message);
+  }
+}
+
+export class OAuthNotConfiguredError extends DomainError {
+  constructor(message = 'Discord web OAuth is not configured') {
+    super('OAUTH_NOT_CONFIGURED', message);
+  }
+}
+
+export class OAuthCallbackError extends DomainError {
+  constructor(message = 'Authentication could not be completed') {
+    super('OAUTH_ERROR', message);
+  }
+}
+
+export class OAuthIdentityMismatchError extends DomainError {
+  constructor(message = 'Authenticated Discord identity does not match the active session') {
+    super('OAUTH_IDENTITY_MISMATCH', message);
+  }
+}

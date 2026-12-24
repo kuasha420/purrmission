@@ -123,6 +123,21 @@ const envSchema = z
     BACKUP_MIN_RECOVERY_COPIES: z.string().optional(),
     BACKUP_MAX_AGE_MINUTES: z.string().optional(),
     BACKUP_MAX_DATABASE_BYTES: z.string().optional(),
+    DISCORD_CLIENT_SECRET: z.string().optional(),
+    DISCORD_OAUTH_REDIRECT_URI: z.string().optional(),
+    PURRMISSION_WEB_ORIGIN: z.string().optional(),
+    WEB_SESSION_IDLE_TTL_SECONDS: z.string().optional(),
+    WEB_SESSION_ABSOLUTE_TTL_SECONDS: z.string().optional(),
+    WEB_OAUTH_ATTEMPT_TTL_SECONDS: z.string().optional(),
+    WEB_SESSION_DIGEST_KEY: optionalHexKeySchema('WEB_SESSION_DIGEST_KEY'),
+    WEB_SESSION_DIGEST_KEY_ID: z.string().optional(),
+    WEB_SESSION_DIGEST_KEYS_JSON: optionalHexKeyRingSchema('WEB_SESSION_DIGEST_KEYS_JSON'),
+    WEB_OAUTH_ATTEMPT_KEY: optionalHexKeySchema('WEB_OAUTH_ATTEMPT_KEY'),
+    WEB_OAUTH_ATTEMPT_KEY_ID: z.string().optional(),
+    WEB_OAUTH_ATTEMPT_KEYS_JSON: optionalHexKeyRingSchema('WEB_OAUTH_ATTEMPT_KEYS_JSON'),
+    WEB_CSRF_HMAC_KEY: optionalHexKeySchema('WEB_CSRF_HMAC_KEY'),
+    WEB_CSRF_HMAC_KEY_ID: z.string().optional(),
+    WEB_CSRF_HMAC_KEYS_JSON: optionalHexKeyRingSchema('WEB_CSRF_HMAC_KEYS_JSON'),
   })
   .superRefine((data, ctx) => {
     const validateBoundedInt = (raw, field, min, max) => {
@@ -295,6 +310,9 @@ const envSchema = z
           ['ENCRYPTION_KEY_NEW', data.ENCRYPTION_KEY_NEW],
           ['AUDIT_INTEGRITY_KEY', data.AUDIT_INTEGRITY_KEY],
           ['OUTBOX_INTEGRITY_KEY', data.OUTBOX_INTEGRITY_KEY],
+          ['WEB_SESSION_DIGEST_KEY', data.WEB_SESSION_DIGEST_KEY],
+          ['WEB_OAUTH_ATTEMPT_KEY', data.WEB_OAUTH_ATTEMPT_KEY],
+          ['WEB_CSRF_HMAC_KEY', data.WEB_CSRF_HMAC_KEY],
         ]) {
           if (typeof keyValue === 'string' && hex64Regex.test(keyValue)) {
             forbiddenKeys.set(keyValue.toLowerCase(), keyName);
@@ -303,6 +321,9 @@ const envSchema = z
         for (const [ringName, ringRaw] of [
           ['AUDIT_INTEGRITY_KEYS_JSON', data.AUDIT_INTEGRITY_KEYS_JSON],
           ['OUTBOX_INTEGRITY_KEYS_JSON', data.OUTBOX_INTEGRITY_KEYS_JSON],
+          ['WEB_SESSION_DIGEST_KEYS_JSON', data.WEB_SESSION_DIGEST_KEYS_JSON],
+          ['WEB_OAUTH_ATTEMPT_KEYS_JSON', data.WEB_OAUTH_ATTEMPT_KEYS_JSON],
+          ['WEB_CSRF_HMAC_KEYS_JSON', data.WEB_CSRF_HMAC_KEYS_JSON],
         ]) {
           if (!ringRaw || ringRaw.trim() === '') continue;
           try {
@@ -410,6 +431,281 @@ const envSchema = z
       1,
       256 * 1024 * 1024
     );
+
+    // Web OAuth / session configuration (optional when all unset; fail closed when partially set)
+    const webAuthFields = [
+      'DISCORD_CLIENT_SECRET',
+      'DISCORD_OAUTH_REDIRECT_URI',
+      'PURRMISSION_WEB_ORIGIN',
+      'WEB_SESSION_IDLE_TTL_SECONDS',
+      'WEB_SESSION_ABSOLUTE_TTL_SECONDS',
+      'WEB_OAUTH_ATTEMPT_TTL_SECONDS',
+      'WEB_SESSION_DIGEST_KEY',
+      'WEB_SESSION_DIGEST_KEY_ID',
+      'WEB_SESSION_DIGEST_KEYS_JSON',
+      'WEB_OAUTH_ATTEMPT_KEY',
+      'WEB_OAUTH_ATTEMPT_KEY_ID',
+      'WEB_OAUTH_ATTEMPT_KEYS_JSON',
+      'WEB_CSRF_HMAC_KEY',
+      'WEB_CSRF_HMAC_KEY_ID',
+      'WEB_CSRF_HMAC_KEYS_JSON',
+    ];
+    const webAuthConfigured = webAuthFields.some(
+      (field) => data[field] !== undefined && String(data[field]).trim() !== ''
+    );
+
+    if (webAuthConfigured) {
+      const requiredWebFields = [
+        'DISCORD_CLIENT_SECRET',
+        'DISCORD_OAUTH_REDIRECT_URI',
+        'PURRMISSION_WEB_ORIGIN',
+        'WEB_SESSION_DIGEST_KEY',
+        'WEB_OAUTH_ATTEMPT_KEY',
+        'WEB_CSRF_HMAC_KEY',
+      ];
+      for (const field of requiredWebFields) {
+        if (data[field] === undefined || String(data[field]).trim() === '') {
+          ctx.addIssue({
+            code: 'custom',
+            path: [field],
+            message: `${field} is required when web OAuth is configured`,
+          });
+        }
+      }
+
+      const isLoopback = (hostname) => {
+        const lower = hostname.toLowerCase();
+        return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]';
+      };
+
+      let originProtocol = null;
+      if (data.PURRMISSION_WEB_ORIGIN && data.PURRMISSION_WEB_ORIGIN.trim() !== '') {
+        const rawOrigin = data.PURRMISSION_WEB_ORIGIN.trim();
+        try {
+          const parsedOrigin = new URL(rawOrigin);
+          if (parsedOrigin.protocol !== 'https:' && parsedOrigin.protocol !== 'http:') {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['PURRMISSION_WEB_ORIGIN'],
+              message: 'PURRMISSION_WEB_ORIGIN must use https: or http: protocol',
+            });
+          } else if (
+            parsedOrigin.username ||
+            parsedOrigin.password ||
+            parsedOrigin.search ||
+            parsedOrigin.hash ||
+            parsedOrigin.pathname !== '/' ||
+            rawOrigin.endsWith('/')
+          ) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['PURRMISSION_WEB_ORIGIN'],
+              message:
+                'PURRMISSION_WEB_ORIGIN must be an exact origin without path, query, fragment, or trailing slash',
+            });
+          } else if (isProduction && parsedOrigin.protocol !== 'https:') {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['PURRMISSION_WEB_ORIGIN'],
+              message: 'PURRMISSION_WEB_ORIGIN must use https: in production',
+            });
+          } else if (
+            !isProduction &&
+            parsedOrigin.protocol === 'http:' &&
+            !isLoopback(parsedOrigin.hostname)
+          ) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['PURRMISSION_WEB_ORIGIN'],
+              message: 'HTTP PURRMISSION_WEB_ORIGIN is only permitted for loopback hosts',
+            });
+          } else {
+            originProtocol = parsedOrigin.protocol;
+          }
+        } catch {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['PURRMISSION_WEB_ORIGIN'],
+            message: 'PURRMISSION_WEB_ORIGIN must be a valid URL origin',
+          });
+        }
+      }
+
+      let redirectProtocol = null;
+      if (data.DISCORD_OAUTH_REDIRECT_URI && data.DISCORD_OAUTH_REDIRECT_URI.trim() !== '') {
+        const rawRedirect = data.DISCORD_OAUTH_REDIRECT_URI.trim();
+        try {
+          const parsedRedirect = new URL(rawRedirect);
+          if (parsedRedirect.protocol !== 'https:' && parsedRedirect.protocol !== 'http:') {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['DISCORD_OAUTH_REDIRECT_URI'],
+              message: 'DISCORD_OAUTH_REDIRECT_URI must use https: or http: protocol',
+            });
+          } else if (parsedRedirect.username || parsedRedirect.password || parsedRedirect.hash) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['DISCORD_OAUTH_REDIRECT_URI'],
+              message: 'DISCORD_OAUTH_REDIRECT_URI must not include credentials or fragment',
+            });
+          } else if (isProduction && parsedRedirect.protocol !== 'https:') {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['DISCORD_OAUTH_REDIRECT_URI'],
+              message: 'DISCORD_OAUTH_REDIRECT_URI must use https: in production',
+            });
+          } else if (
+            !isProduction &&
+            parsedRedirect.protocol === 'http:' &&
+            !isLoopback(parsedRedirect.hostname)
+          ) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['DISCORD_OAUTH_REDIRECT_URI'],
+              message: 'HTTP DISCORD_OAUTH_REDIRECT_URI is only permitted for loopback hosts',
+            });
+          } else {
+            redirectProtocol = parsedRedirect.protocol;
+          }
+        } catch {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['DISCORD_OAUTH_REDIRECT_URI'],
+            message: 'DISCORD_OAUTH_REDIRECT_URI must be a valid URL',
+          });
+        }
+      }
+
+      if (originProtocol && redirectProtocol && originProtocol !== redirectProtocol) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['DISCORD_OAUTH_REDIRECT_URI'],
+          message:
+            'DISCORD_OAUTH_REDIRECT_URI and PURRMISSION_WEB_ORIGIN must use the same URL scheme',
+        });
+      }
+
+      validateBoundedInt(
+        data.WEB_SESSION_IDLE_TTL_SECONDS,
+        'WEB_SESSION_IDLE_TTL_SECONDS',
+        1,
+        1800
+      );
+      validateBoundedInt(
+        data.WEB_SESSION_ABSOLUTE_TTL_SECONDS,
+        'WEB_SESSION_ABSOLUTE_TTL_SECONDS',
+        1,
+        43200
+      );
+      validateBoundedInt(
+        data.WEB_OAUTH_ATTEMPT_TTL_SECONDS,
+        'WEB_OAUTH_ATTEMPT_TTL_SECONDS',
+        1,
+        600
+      );
+      const idleTtl =
+        data.WEB_SESSION_IDLE_TTL_SECONDS && data.WEB_SESSION_IDLE_TTL_SECONDS.trim() !== ''
+          ? Number(data.WEB_SESSION_IDLE_TTL_SECONDS)
+          : 1800;
+      const absTtl =
+        data.WEB_SESSION_ABSOLUTE_TTL_SECONDS && data.WEB_SESSION_ABSOLUTE_TTL_SECONDS.trim() !== ''
+          ? Number(data.WEB_SESSION_ABSOLUTE_TTL_SECONDS)
+          : 43200;
+      if (Number.isSafeInteger(idleTtl) && Number.isSafeInteger(absTtl) && idleTtl > absTtl) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['WEB_SESSION_IDLE_TTL_SECONDS'],
+          message: 'WEB_SESSION_IDLE_TTL_SECONDS must not exceed WEB_SESSION_ABSOLUTE_TTL_SECONDS',
+        });
+      }
+
+      for (const idField of [
+        'WEB_SESSION_DIGEST_KEY_ID',
+        'WEB_OAUTH_ATTEMPT_KEY_ID',
+        'WEB_CSRF_HMAC_KEY_ID',
+      ]) {
+        const rawId = data[idField];
+        if (rawId !== undefined && rawId.trim() !== '' && !keyIdRegex.test(rawId.trim())) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [idField],
+            message: `${idField} contains invalid key ID "${rawId}"`,
+          });
+        }
+      }
+
+      // Enforce purpose separation across web keys and core/audit/outbox keys
+      const usedHexKeys = new Map();
+      for (const [label, value] of [
+        ['ENCRYPTION_KEY', data.ENCRYPTION_KEY],
+        ['ENCRYPTION_KEY_OLD', data.ENCRYPTION_KEY_OLD],
+        ['ENCRYPTION_KEY_NEW', data.ENCRYPTION_KEY_NEW],
+        ['AUDIT_INTEGRITY_KEY', data.AUDIT_INTEGRITY_KEY],
+        ['OUTBOX_INTEGRITY_KEY', data.OUTBOX_INTEGRITY_KEY],
+      ]) {
+        if (typeof value === 'string' && hex64Regex.test(value)) {
+          usedHexKeys.set(value.toLowerCase(), label);
+        }
+      }
+
+      const webKeyGroups = [
+        [
+          'WEB_SESSION_DIGEST_KEY',
+          data.WEB_SESSION_DIGEST_KEY,
+          'WEB_SESSION_DIGEST_KEYS_JSON',
+          data.WEB_SESSION_DIGEST_KEYS_JSON,
+        ],
+        [
+          'WEB_OAUTH_ATTEMPT_KEY',
+          data.WEB_OAUTH_ATTEMPT_KEY,
+          'WEB_OAUTH_ATTEMPT_KEYS_JSON',
+          data.WEB_OAUTH_ATTEMPT_KEYS_JSON,
+        ],
+        [
+          'WEB_CSRF_HMAC_KEY',
+          data.WEB_CSRF_HMAC_KEY,
+          'WEB_CSRF_HMAC_KEYS_JSON',
+          data.WEB_CSRF_HMAC_KEYS_JSON,
+        ],
+      ];
+
+      for (const [primaryField, primaryVal, ringField, ringVal] of webKeyGroups) {
+        const groupValues = [];
+        if (typeof primaryVal === 'string' && hex64Regex.test(primaryVal)) {
+          groupValues.push([primaryField, primaryVal.toLowerCase()]);
+        }
+        if (typeof ringVal === 'string' && ringVal.trim() !== '') {
+          try {
+            const parsedRing = JSON.parse(ringVal);
+            if (parsedRing && typeof parsedRing === 'object' && !Array.isArray(parsedRing)) {
+              for (const [kid, secret] of Object.entries(parsedRing)) {
+                if (typeof secret === 'string' && hex64Regex.test(secret)) {
+                  groupValues.push([ringField, secret.toLowerCase(), kid]);
+                }
+              }
+            }
+          } catch {
+            // Reported by optionalHexKeyRingSchema
+          }
+        }
+
+        const groupHexSet = new Set();
+        for (const [fieldPath, hex, kid] of groupValues) {
+          const existing = usedHexKeys.get(hex);
+          if (existing) {
+            ctx.addIssue({
+              code: 'custom',
+              path: [fieldPath],
+              message: `${kid ? `${fieldPath}["${kid}"]` : fieldPath} must be purpose-separated and must not reuse ${existing}`,
+            });
+          }
+          groupHexSet.add(hex);
+        }
+        for (const hex of groupHexSet) {
+          usedHexKeys.set(hex, primaryField);
+        }
+      }
+    }
   });
 
 // 4. Validate Environment

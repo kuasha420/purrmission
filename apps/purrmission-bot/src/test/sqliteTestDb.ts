@@ -18,6 +18,7 @@ import {
   PrismaResourceFieldRepository,
   PrismaResourceRepository,
   PrismaTOTPRepository,
+  PrismaWebSessionRepository,
   type Repositories,
 } from '../domain/repositories.js';
 
@@ -81,6 +82,7 @@ export function createPrismaRepositories(prisma: PrismaClient): Repositories {
     credentials: new PrismaCredentialRepository(prisma),
     approvalGrants: new PrismaApprovalGrantRepository(prisma),
     callbackDestinations: new PrismaCallbackDestinationRepository(prisma),
+    webSessions: new PrismaWebSessionRepository(prisma),
   };
 }
 

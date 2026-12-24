@@ -35,6 +35,16 @@ export interface GuardianRepository {
    * Remove a guardian from a resource.
    */
   remove(resourceId: string, discordUserId: string, tx?: Prisma.TransactionClient): Promise<void>;
+
+  /**
+   * Remove stale OWNER mirror rows (and optional redundant row for a new canonical project owner)
+   * on a project-linked resource, rotating its policy/resource version.
+   */
+  reconcileLinkedOwnerMirrors(
+    resourceId: string,
+    newOwnerId: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<number>;
 }
 
 /**
@@ -111,6 +121,25 @@ export class PrismaGuardianRepository implements GuardianRepository {
       where: { id: resourceId },
       data: { version: randomUUID() },
     });
+  }
+
+  async reconcileLinkedOwnerMirrors(
+    resourceId: string,
+    newOwnerId: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<number> {
+    const client = tx || this.prisma;
+    const deleted = await client.guardian.deleteMany({
+      where: {
+        resourceId,
+        OR: [{ role: 'OWNER' }, { discordUserId: newOwnerId }],
+      },
+    });
+    await client.resource.update({
+      where: { id: resourceId },
+      data: { version: randomUUID() },
+    });
+    return deleted.count;
   }
 
   private mapPrismaToDomain(row: {

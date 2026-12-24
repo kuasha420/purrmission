@@ -197,8 +197,42 @@ export async function apiRequest<T = unknown>(
   };
 }
 
+export interface ApiStreamOptions {
+  token?: string;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  correlation?: PawthyCorrelationContext;
+}
+
+/**
+ * Open a streaming GET request (e.g. Server-Sent Events) using native Node.js fetch
+ * with Bearer authentication and correlation header propagation.
+ */
+export async function apiStream(url: string, options: ApiStreamOptions = {}): Promise<Response> {
+  const correlation = options.correlation ?? createPawthyCorrelationContext();
+
+  const baseHeaders: Record<string, string> = {
+    Accept: 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    ...options.headers,
+  };
+
+  if (options.token) {
+    baseHeaders.Authorization = `Bearer ${options.token}`;
+  }
+
+  const headers = pawthyRequestHeaders(correlation, baseHeaders);
+
+  return globalThis.fetch(url, {
+    method: 'GET',
+    headers,
+    signal: options.signal,
+  });
+}
+
 export const apiClient = {
   request: apiRequest,
+  stream: apiStream,
   get<T = unknown>(
     url: string,
     options?: Omit<ApiRequestOptions, 'method' | 'body'>

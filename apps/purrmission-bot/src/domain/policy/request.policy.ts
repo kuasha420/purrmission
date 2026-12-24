@@ -135,6 +135,25 @@ export async function evaluateRequestCapability(
         'AUTHENTICATED_SUBJECT',
       ]);
 
+    case 'session.view-own':
+    case 'session.revoke-own':
+      if (!isHumanPrincipalType(principal.type)) {
+        return deny('INVALID_AUTH', 'Only an authenticated user may manage their own sessions.');
+      }
+      if (context.subjectId && context.subjectId !== authorizationSubjectId(principal)) {
+        return deny(
+          'AUTH_SUBJECT_MISMATCH',
+          'Session owner does not match the authenticated user.'
+        );
+      }
+      return allow(
+        'AUTHENTICATED_SUBJECT',
+        capability === 'session.view-own'
+          ? 'Authenticated user may view their own session records.'
+          : 'Authenticated user may revoke their own session records.',
+        ['AUTHENTICATED_SUBJECT']
+      );
+
     default:
       return null;
   }

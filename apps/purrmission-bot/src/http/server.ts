@@ -1,13 +1,19 @@
 /**
  * Fastify HTTP server setup.
  *
- * Provides the authenticated HTTP API for external services and Pawthy CLI.
+ * Provides the authenticated HTTP API for external services, Pawthy CLI,
+ * and the Purrmission web dashboard (including static SPA serving).
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import cookie from '@fastify/cookie';
 import formBody from '@fastify/formbody';
+import fastifyStatic from '@fastify/static';
 import type { Client } from 'discord.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 
-import type { Principal } from '../domain/models.js';
+import type { Principal, WebSession } from '../domain/models.js';
 import type { Services } from '../domain/services.js';
 import {
   correlationStorage,
@@ -17,6 +23,7 @@ import {
 import { logger } from '../logging/logger.js';
 import { createAuthenticateHook, createRequireResourceCapability } from './auth.js';
 import { registerErrorHandler, registerValidatorCompiler, safeRoute } from './errors.js';
+import { registerAuditRoutes } from './routes/audit.routes.js';
 import { registerAuthRoutes } from './routes/auth.routes.js';
 import { registerCallbackRoutes } from './routes/callbacks.routes.js';
 import { registerCredentialRoutes } from './routes/credentials.routes.js';
@@ -24,12 +31,27 @@ import { registerFieldRoutes } from './routes/fields.routes.js';
 import { registerHealthRoutes } from './routes/health.routes.js';
 import { registerProjectRoutes } from './routes/projects.routes.js';
 import { registerRequestRoutes } from './routes/requests.routes.js';
+import { registerResourceRoutes } from './routes/resources.routes.js';
+import { registerStreamRoutes } from './routes/stream.routes.js';
 import { registerTotpRoutes } from './routes/totp.routes.js';
+import { registerWebAuthRoutes } from './routes/web-auth.routes.js';
+import {
+  API_CONTENT_SECURITY_POLICY,
+  applyBaselineSecurityHeaders,
+  SPA_CONTENT_SECURITY_POLICY,
+} from './security-headers.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_WEB_DIST_DIR = path.resolve(__dirname, '../../../purrmission-web/dist');
+
+export { SPA_CONTENT_SECURITY_POLICY };
 
 declare module 'fastify' {
   interface FastifyRequest {
     user: { id: string };
     principal?: Principal;
+    webSession?: WebSession;
     correlationId?: string;
   }
 }
@@ -40,6 +62,35 @@ declare module 'fastify' {
 export interface HttpServerDeps {
   services: Services;
   discordClient: Client;
+  /** Optional override for the built purrmission-web static distribution directory. */
+  webDistDir?: string | null;
+}
+
+function isApiOrHealthPath(rawUrl: string): boolean {
+  const pathname = rawUrl.split('?', 1)[0] || '/';
+  return (
+    pathname === '/api' ||
+    pathname.startsWith('/api/') ||
+    pathname === '/health' ||
+    pathname.startsWith('/health/')
+  );
+}
+
+function resolveExistingWebDistDir(override?: string | null): string | null {
+  if (override === null) return null;
+  const candidate =
+    override ??
+    (process.env.PURRMISSION_WEB_DIST_DIR?.trim()
+      ? path.resolve(process.env.PURRMISSION_WEB_DIST_DIR.trim())
+      : DEFAULT_WEB_DIST_DIR);
+  try {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+      return candidate;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 /**
@@ -107,8 +158,21 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     });
   });
 
-  // Register formbody to support application/x-www-form-urlencoded (OAuth2 standard)
+  // Register cookie parser and formbody (application/x-www-form-urlencoded)
+  server.register(cookie);
   server.register(formBody);
+
+  // Baseline security headers & cache-variance controls (KB §7.5)
+  server.addHook('onSend', async (request, reply, payload) => {
+    applyBaselineSecurityHeaders(reply, {
+      contentSecurityPolicy: isApiOrHealthPath(request.url)
+        ? API_CONTENT_SECURITY_POLICY
+        : SPA_CONTENT_SECURITY_POLICY,
+      preserveExistingCsp: true,
+    });
+
+    return payload;
+  });
 
   registerValidatorCompiler(server);
   registerErrorHandler(server);
@@ -118,12 +182,43 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
 
   registerHealthRoutes(server, discordClient);
   registerRequestRoutes(server, services, authenticate);
+  registerStreamRoutes(server, services, authenticate);
   registerAuthRoutes(server, services, authenticate);
+  registerWebAuthRoutes(server, services, authenticate);
   registerCredentialRoutes(server, services, authenticate);
   registerProjectRoutes(server, services, authenticate);
+  registerResourceRoutes(server, services, authenticate);
   registerFieldRoutes(server, services, authenticate, requireResourceCapability);
   registerCallbackRoutes(server, services, authenticate);
   registerTotpRoutes(server, services, authenticate);
+  registerAuditRoutes(server, services, authenticate);
+
+  const webDistDir = resolveExistingWebDistDir(deps.webDistDir);
+  if (webDistDir) {
+    const hasIndexHtml = fs.existsSync(path.join(webDistDir, 'index.html'));
+    server.register(fastifyStatic, {
+      root: webDistDir,
+      prefix: '/',
+      wildcard: false,
+    });
+
+    server.setNotFoundHandler((request, reply) => {
+      const method = request.method.toUpperCase();
+      if (
+        (method === 'GET' || method === 'HEAD') &&
+        !isApiOrHealthPath(request.url) &&
+        hasIndexHtml
+      ) {
+        reply.header('Cache-Control', 'no-cache');
+        reply.header('Content-Security-Policy', SPA_CONTENT_SECURITY_POLICY);
+        return reply.sendFile('index.html');
+      }
+      return reply.status(404).send({
+        error: 'not_found',
+        message: 'Route not found',
+      });
+    });
+  }
 
   return server;
 }

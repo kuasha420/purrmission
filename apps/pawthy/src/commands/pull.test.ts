@@ -34,15 +34,19 @@ describe('Pull Command', () => {
     process.env.PAWTHY_POLL_MAX_INTERVAL_MS = '20';
     process.env.PAWTHY_POLL_TIMEOUT_MS = '150';
 
-    pullCommand.setOptionValueWithSource('file', undefined, 'default');
-    pullCommand.setOptionValueWithSource('format', undefined, 'default');
-    pullCommand.setOptionValueWithSource('projectId', undefined, 'default');
-    pullCommand.setOptionValueWithSource('envId', undefined, 'default');
-    pullCommand.setOptionValueWithSource('keys', undefined, 'default');
-    pullCommand.setOptionValueWithSource('merge', undefined, 'default');
-    pullCommand.setOptionValueWithSource('env', undefined, 'default');
-    pullCommand.setOptionValueWithSource('grant', undefined, 'default');
-    pullCommand.setOptionValueWithSource('grantId', undefined, 'default');
+    for (const opt of [
+      'file',
+      'format',
+      'projectId',
+      'envId',
+      'keys',
+      'merge',
+      'env',
+      'grant',
+      'grantId',
+    ]) {
+      pullCommand.setOptionValueWithSource(opt, undefined, 'default');
+    }
     pullCommand.setOptionValue('merge', undefined);
     pullCommand.setOptionValue('grant', undefined);
     pullCommand.setOptionValue('grantId', undefined);
@@ -73,6 +77,7 @@ describe('Pull Command', () => {
     delete process.env.PAWTHY_POLL_INTERVAL_MS;
     delete process.env.PAWTHY_POLL_MAX_INTERVAL_MS;
     delete process.env.PAWTHY_POLL_TIMEOUT_MS;
+    delete process.env.PAWTHY_SSE_IDLE_TIMEOUT_MS;
 
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   });
@@ -161,7 +166,11 @@ describe('Pull Command', () => {
       requestedUrls[0],
       'http://localhost:3000/api/projects/proj%2Fa/environments/env%20b/secrets/reveal'
     );
-    assert.strictEqual(requestedUrls[1], 'http://localhost:3000/api/requests/req%2F1%3Fx%3D2');
+    assert.strictEqual(
+      requestedUrls[1],
+      'http://localhost:3000/api/requests/req%2F1%3Fx%3D2/stream'
+    );
+    assert.strictEqual(requestedUrls[2], 'http://localhost:3000/api/requests/req%2F1%3Fx%3D2');
   });
 
   it('supports direct grant redemption via --grant flag in POST body', async () => {
@@ -276,6 +285,10 @@ describe('Pull Command', () => {
             return jsonResponse({ secrets: { REVEALED_AFTER_APPROVAL: 'approved_val' } });
           }
 
+          if (url.endsWith('/stream')) {
+            return jsonResponse({ error: 'not_found' }, 404);
+          }
+
           pollCallCount++;
           assert.ok(url.includes('/api/requests/req-uuid-999'));
           if (pollCallCount === 1) {
@@ -376,13 +389,18 @@ describe('Pull Command', () => {
       mock.method(
         globalThis,
         'fetch',
-        async (_input: string | URL | Request, init?: RequestInit) => {
+        async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input);
           if (init?.method === 'POST') {
             const data = parseBody<{ grantId?: string }>(init);
             if (!data.grantId) {
               return jsonResponse({ status: 'pending', requestId: 'req-rate-limited' }, 202);
             }
             return jsonResponse({ secrets: { SECRET_RETRY: 'success' } });
+          }
+
+          if (url.endsWith('/stream')) {
+            return jsonResponse({ error: 'bad_gateway' }, 502);
           }
 
           pollAttempt++;

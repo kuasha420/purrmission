@@ -46,6 +46,26 @@ export function authFamilyForPrincipal(principal: Principal): string {
   }
 }
 
+/**
+ * Returns the canonical audience for a principal when evaluating or issuing scoped grants.
+ * Per KB §6.9, web sessions and their child web bearers share the `purrmission-web` audience.
+ */
+export function audienceForPrincipal(principal: Principal): string {
+  if (principal.audience) return principal.audience;
+  switch (principal.type) {
+    case 'PAWTHY_TOKEN':
+      return 'cli';
+    case 'WEB_SESSION':
+    case 'WEB_BEARER':
+      return WEB_BEARER_AUDIENCE;
+    case 'RESOURCE_API_KEY':
+      return 'api';
+    case 'DISCORD_USER':
+    case 'SERVICE':
+      return 'purrmission-bot';
+  }
+}
+
 export interface PrincipalValidationResult {
   valid: boolean;
   reasonCode?: Extract<ReasonCode, 'INVALID_AUTH' | 'AUTH_SUBJECT_MISMATCH' | 'WRONG_AUDIENCE'>;
@@ -76,6 +96,71 @@ export function createServicePrincipal(serviceName: string, correlationId?: stri
     id: `service:${serviceName}`,
     subjectId: serviceName,
     authKind: 'SERVICE',
+    correlationId,
+  };
+}
+
+/**
+ * Constructs a principal for an authenticated browser web session.
+ */
+export function createWebSessionPrincipal(
+  session: {
+    id: string;
+    discordUserId: string;
+    createdAt: Date;
+    lastSeenAt: Date;
+    idleExpiresAt: Date;
+    absoluteExpiresAt: Date;
+    recentAuthAt: Date;
+  },
+  correlationId?: string
+): Principal {
+  const effectiveExpiry =
+    session.idleExpiresAt.getTime() < session.absoluteExpiresAt.getTime()
+      ? session.idleExpiresAt
+      : session.absoluteExpiresAt;
+  return {
+    type: 'WEB_SESSION',
+    id: session.id,
+    subjectId: session.discordUserId,
+    authKind: 'WEB_SESSION',
+    actorDiscordId: session.discordUserId,
+    createdAt: session.createdAt,
+    lastUsedAt: session.lastSeenAt,
+    expiresAt: effectiveExpiry,
+    recentAuthAt: session.recentAuthAt,
+    correlationId,
+  };
+}
+
+/**
+ * Constructs a principal for an authenticated short-lived web bearer token.
+ */
+export function createWebBearerPrincipal(
+  bearer: {
+    id: string;
+    parentSessionId: string;
+    discordUserId: string;
+    audience: string;
+    createdAt: Date;
+    expiresAt: Date;
+    lastUsedAt: Date | null;
+  },
+  parentRecentAuthAt: Date,
+  correlationId?: string
+): Principal {
+  return {
+    type: 'WEB_BEARER',
+    id: bearer.id,
+    subjectId: bearer.discordUserId,
+    authKind: 'WEB_BEARER',
+    actorDiscordId: bearer.discordUserId,
+    audience: bearer.audience,
+    parentSessionId: bearer.parentSessionId,
+    createdAt: bearer.createdAt,
+    lastUsedAt: bearer.lastUsedAt,
+    expiresAt: bearer.expiresAt,
+    recentAuthAt: parentRecentAuthAt,
     correlationId,
   };
 }

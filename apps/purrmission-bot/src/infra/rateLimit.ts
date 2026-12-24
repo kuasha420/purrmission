@@ -25,12 +25,20 @@ const LIMITER_CATEGORIES = new Set([
   'resource-credential-validation-failure-check',
   'get-2fa',
   'approval-create',
+  'web-oauth-login',
+  'web-oauth-callback',
+  'web-bearer-mint',
+  'web-bearer-validation-failure',
+  'web-session-validation-failure',
 ]);
 
 /** Return only the operation category; limiter keys can contain credentials, IPs, or subject IDs. */
 export function limiterCategory(key: RateLimitKey): string {
   if (key.startsWith('req:2fa:')) {
     return 'get-2fa';
+  }
+  if (key.startsWith('sse:open:')) {
+    return 'sse-open';
   }
   const firstColon = key.indexOf(':');
   if (firstColon > 0) {

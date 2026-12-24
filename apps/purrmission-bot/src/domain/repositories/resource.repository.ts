@@ -16,6 +16,8 @@ export interface ResourceRepository {
   update(
     id: string,
     data: {
+      name?: string;
+      mode?: ApprovalMode;
       totpAccountId?: string | null;
       totpDelegationEnvelope?: TOTPLinkEnvelope | null;
       version?: string;
@@ -23,6 +25,8 @@ export interface ResourceRepository {
     },
     tx?: Prisma.TransactionClient
   ): Promise<Resource>;
+
+  delete(id: string, tx?: Prisma.TransactionClient): Promise<void>;
 
   findMetadataById(id: string, tx?: Prisma.TransactionClient): Promise<ResourceMetadata | null>;
   findMetadataManyByIds(ids: string[]): Promise<ResourceMetadata[]>;
@@ -64,6 +68,8 @@ export class PrismaResourceRepository implements ResourceRepository {
   async update(
     id: string,
     data: {
+      name?: string;
+      mode?: ApprovalMode;
       totpAccountId?: string | null;
       totpDelegationEnvelope?: TOTPLinkEnvelope | null;
       version?: string;
@@ -76,6 +82,8 @@ export class PrismaResourceRepository implements ResourceRepository {
     const updated = await client.resource.update({
       where: { id },
       data: {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.mode !== undefined ? { mode: data.mode } : {}),
         totpAccountId: data.totpAccountId,
         totpDelegationEnvelope:
           data.totpDelegationEnvelope === null
@@ -86,6 +94,23 @@ export class PrismaResourceRepository implements ResourceRepository {
       },
     });
     return this.mapPrismaToDomain(updated);
+  }
+
+  async delete(id: string, tx?: Prisma.TransactionClient): Promise<void> {
+    const client = tx || this.prisma;
+    try {
+      await client.resource.delete({ where: { id } });
+    } catch (error: unknown) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'code' in error &&
+        (error as { code: string }).code === 'P2025'
+      ) {
+        return;
+      }
+      throw error;
+    }
   }
 
   async findMetadataById(

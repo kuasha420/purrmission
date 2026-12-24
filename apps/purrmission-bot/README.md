@@ -175,21 +175,39 @@ src/
 
 ## API Endpoints
 
-| Endpoint                                               | Method          | Description                                                                    |
-| ------------------------------------------------------ | --------------- | ------------------------------------------------------------------------------ |
-| `/health`                                              | GET             | Health check                                                                   |
-| `/api/auth/device/code`                                | POST            | Initiate CLI device flow                                                       |
-| `/api/auth/token`                                      | POST            | Exchange device code for token                                                 |
-| `/api/auth/credentials`                                | GET             | List caller's active credentials                                               |
-| `/api/auth/credentials/:credentialId`                  | DELETE          | Revoke a caller-owned credential                                               |
-| `/api/projects`                                        | GET/POST        | Project management                                                             |
-| `/api/projects/:id/environments`                       | GET/POST        | Environment management                                                         |
-| `/api/projects/:id/environments/:envId/secrets`        | PUT             | Secret upsert (`GET` fails closed with `405 Method Not Allowed`, `Allow: PUT`) |
-| `/api/projects/:id/environments/:envId/secrets/reveal` | POST            | Grant-gated secret value reveal                                                |
-| `/api/resources/:id/credentials`                       | GET/POST/DELETE | Resource credential lifecycle management                                       |
-| `/api/resources/:id/callbacks`                         | GET/POST/DELETE | Registered callback destination management                                     |
-| `/api/requests`                                        | GET/POST        | List or create approval requests                                               |
-| `/api/requests/:id`                                    | GET             | Check request status                                                           |
+| Endpoint                                               | Method           | Description                                                                                       |
+| ------------------------------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------- |
+| `/health`                                              | GET              | Health check                                                                                      |
+| `/api/auth/device/code`                                | POST             | Initiate CLI device flow                                                                          |
+| `/api/auth/token`                                      | POST             | Exchange device code for token                                                                    |
+| `/api/auth/credentials`                                | GET              | List caller's active credentials                                                                  |
+| `/api/auth/credentials/:credentialId`                  | DELETE           | Revoke a caller-owned credential                                                                  |
+| `/api/projects`                                        | GET/POST         | Project discovery & creation                                                                      |
+| `/api/projects/:id`                                    | GET/PATCH/DELETE | Project detail, update, and recent-auth-gated deletion                                            |
+| `/api/projects/:id/transfer`                           | POST             | Project ownership transfer (recent-auth gated, reconciles OWNER mirrors)                          |
+| `/api/projects/:id/members`                            | GET/POST         | Project membership listing & addition                                                             |
+| `/api/projects/:id/members/:userId`                    | PATCH/DELETE     | Project member role update & removal                                                              |
+| `/api/projects/:id/environments`                       | GET/POST         | Environment listing & atomic creation                                                             |
+| `/api/projects/:id/environments/:envId`                | GET/PATCH/DELETE | Environment detail, update, and atomic deletion (including linked resource)                       |
+| `/api/projects/:id/environments/:envId/secrets`        | GET/PUT          | Metadata-only secret listing (`GET`, zero decryption, `private, no-store`) & batch upsert (`PUT`) |
+| `/api/projects/:id/environments/:envId/secrets/reveal` | POST             | Authenticated direct or grant-gated secret value reveal (opt-in `202` approval)                   |
+| `/api/resources`                                       | GET/POST         | Resource discovery & standalone resource creation                                                 |
+| `/api/resources/:id`                                   | GET/PATCH/DELETE | Resource detail, policy update, and recent-auth-gated standalone deletion                         |
+| `/api/resources/:id/guardians`                         | GET/POST         | Owner full Guardian roster / Guardian self context & Guardian assignment                          |
+| `/api/resources/:id/guardians/:discordUserId`          | DELETE           | Remove explicit Guardian assignment                                                               |
+| `/api/resources/:id/credentials`                       | GET/POST/DELETE  | Resource credential lifecycle management (recent-auth gated for web)                              |
+| `/api/resources/:id/callbacks`                         | GET/POST/DELETE  | Registered callback destination management                                                        |
+| `/api/resources/:id/2fa`                               | GET              | Linked TOTP metadata or existence DTO (Owner includes `delegationEnvelope`)                       |
+| `/api/totp`                                            | GET/POST         | Actor-owned personal TOTP account listing & creation (metadata only)                              |
+| `/api/totp/:id`                                        | GET/PATCH/DELETE | Personal TOTP metadata read, update, and deletion                                                 |
+| `/api/audit`                                           | GET              | Scoped audit explorer (`own` / `project` / `resource`, redacted & paged)                          |
+| `/api/projects/:id/audit`                              | GET              | Project-scoped audit log (`FULL` / `OPERATIONAL` / `OWN` projection)                              |
+| `/api/resources/:id/audit`                             | GET              | Resource-scoped audit log (`FULL` / `QUEUE` / `OWN` projection)                                   |
+| `/api/audit/export`                                    | POST             | Scoped audit export (`json` / `ndjson`, requires `audit.export` + read)                           |
+| `/api/requests`                                        | GET/POST         | List or create approval requests                                                                  |
+| `/api/requests/:id`                                    | GET              | Check request status                                                                              |
+| `/api/requests/:id/stream`                             | GET              | Single-request SSE approval status stream                                                         |
+| `/api/approvals/stream`                                | GET              | Multiplexed SSE approval stream for web dashboard                                                 |
 
 ---
 

@@ -1,8 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
+import { ForbiddenError, NotFoundError } from '../../domain/errors.js';
+import type { Capability } from '../../domain/models.js';
 import type { Services } from '../../domain/services.js';
-import { extractPrincipal, withoutDigest, type AuthenticateHook } from '../auth.js';
+import {
+  extractPrincipal,
+  requireRecentAuthForWeb,
+  withoutDigest,
+  type AuthenticateHook,
+} from '../auth.js';
 
 const ResourceParamsSchema = z
   .object({
@@ -44,6 +51,25 @@ export function registerCredentialRoutes(
   services: Services,
   authenticate: AuthenticateHook
 ): void {
+  const assertCapabilityBeforeRecentAuth = async (
+    principal: ReturnType<typeof extractPrincipal>,
+    resourceId: string,
+    capability: Capability
+  ): Promise<void> => {
+    const decision = await services.resource.evaluateCapability(principal, capability, {
+      resourceId,
+    });
+    if (!decision.allowed) {
+      const view = await services.resource.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!view.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
+      throw new ForbiddenError(decision.safeExplanation);
+    }
+  };
+
   server.get(
     '/api/resources/:id/credentials',
     {
@@ -70,6 +96,8 @@ export function registerCredentialRoutes(
       const { id } = req.params as z.infer<typeof ResourceParamsSchema>;
       const body = req.body as z.infer<typeof MintCredentialSchema>;
       const principal = extractPrincipal(req, req.user.id);
+      await assertCapabilityBeforeRecentAuth(principal, id, 'resource.api-key.mint');
+      requireRecentAuthForWeb(req);
       const created = await services.resource.mintApiKey(
         id,
         principal,
@@ -95,6 +123,8 @@ export function registerCredentialRoutes(
     async (req, rep) => {
       const { id, credentialId } = req.params as z.infer<typeof ResourceCredentialParamsSchema>;
       const principal = extractPrincipal(req, req.user.id);
+      await assertCapabilityBeforeRecentAuth(principal, id, 'resource.api-key.rotate');
+      requireRecentAuthForWeb(req);
       const rotated = await services.resource.rotateApiKey(id, credentialId, principal);
       return rep
         .header('Cache-Control', 'no-store')
@@ -116,6 +146,8 @@ export function registerCredentialRoutes(
       const { id } = req.params as z.infer<typeof ResourceParamsSchema>;
       const body = req.body as z.infer<typeof MintServiceCredentialSchema>;
       const principal = extractPrincipal(req, req.user.id);
+      await assertCapabilityBeforeRecentAuth(principal, id, 'resource.api-key.mint');
+      requireRecentAuthForWeb(req);
       const created = await services.resource.mintServiceCredential(
         id,
         principal,
@@ -143,6 +175,8 @@ export function registerCredentialRoutes(
     async (req, rep) => {
       const { id, credentialId } = req.params as z.infer<typeof ResourceCredentialParamsSchema>;
       const principal = extractPrincipal(req, req.user.id);
+      await assertCapabilityBeforeRecentAuth(principal, id, 'resource.api-key.revoke');
+      requireRecentAuthForWeb(req);
       await services.resource.revokeApiKey(id, credentialId, principal);
       return rep.status(204).send();
     }

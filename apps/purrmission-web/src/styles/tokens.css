@@ -1,0 +1,101 @@
+@layer tokens {
+  :root {
+    /* Dark-first Obsidian Vault & Brass Signal; switches cleanly via data-theme + color-scheme */
+    color-scheme: dark;
+
+    /* Surface & canvas tokens */
+    --color-canvas: light-dark(#f4f6f8, #0d1014);
+    --color-surface: light-dark(#ebeef2, #141920);
+    --color-surface-interactive: light-dark(#e0e5ec, #1b222c);
+    --color-surface-hover: light-dark(#d5dce6, #222b37);
+
+    /* Structural hairlines */
+    --color-border: light-dark(#cbd3dd, #242b35);
+    --color-border-strong: light-dark(#aeb9c7, #354050);
+
+    /* Ink & WCAG AA muted slate */
+    --color-ink: light-dark(#12171e, #eef2f6);
+    --color-ink-muted: light-dark(#495463, #94a0ae);
+
+    /* Single primary accent: Signal Amber / Burnished Brass */
+    --color-accent: light-dark(#b26f09, #e59a24);
+    --color-accent-hover: light-dark(#955c07, #f0ab3b);
+    --color-accent-ink: light-dark(#f8fafc, #0d1014);
+    --color-accent-subtle: light-dark(rgb(178 111 9 / 0.12), rgb(229 154 36 / 0.14));
+
+    /* Semantic states: strictly reserved for approval, denial, and revocation */
+    --color-approved: light-dark(#12835b, #22c58b);
+    --color-approved-subtle: light-dark(rgb(18 131 91 / 0.12), rgb(34 197 139 / 0.14));
+    --color-denied: light-dark(#c2332b, #e5534b);
+    --color-denied-subtle: light-dark(rgb(194 51 43 / 0.12), rgb(229 83 75 / 0.14));
+
+    /* Overlay & elevation tokens */
+    --color-backdrop: light-dark(rgb(13 16 20 / 0.48), rgb(6 8 11 / 0.74));
+    --shadow-overlay: light-dark(
+      0 18px 42px -12px rgb(18 23 30 / 0.22),
+      0 22px 48px -12px rgb(0 0 0 / 0.65)
+    );
+
+    /* Typography: Space Grotesk UI + JetBrains Mono strictly for keys, TOTP digits, IDs */
+    --font-sans: 'Space Grotesk', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    /* Exempt display tokens (navbar wordmark & page H1) */
+    --text-wordmark: 1.25rem;
+    --text-page-title: clamp(1.5rem, 2.2vw, 1.875rem);
+
+    /* Strict 3-step body scale + 4th compact table step (>= 13px) */
+    --text-heading: 1.125rem;
+    --text-body: 0.9375rem;
+    --text-sm: 0.875rem;
+    --text-table: 0.8125rem;
+
+    --tracking-display: -0.025em;
+    --leading-tight: 1.2;
+    --leading-body: 1.55;
+
+    /* Spacing scale */
+    --space-1: 0.25rem;
+    --space-2: 0.5rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+    --space-5: 1.25rem;
+    --space-6: 1.5rem;
+    --space-8: 2rem;
+    --space-10: 2.5rem;
+    --space-12: 3rem;
+
+    /* Radii */
+    --radius-sm: 4px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+
+    /* Layout metrics */
+    --header-height: 3.5rem;
+    --content-max-width: 78rem;
+
+    /* Calibrated motion */
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --duration-fast: 150ms;
+    --duration-base: 210ms;
+
+    /* Focus ring */
+    --focus-ring-width: 2px;
+    --focus-ring-offset: 2px;
+  }
+
+  :root[data-theme='light'],
+  :root:has(> head > meta[name='color-scheme'][content='light']) {
+    color-scheme: light;
+  }
+
+  :root[data-theme='dark'],
+  :root:has(> head > meta[name='color-scheme'][content='dark']) {
+    color-scheme: dark;
+  }
+
+  :root[data-theme='system'],
+  :root:has(> head > meta[name='color-scheme'][content='light dark']) {
+    color-scheme: light dark;
+  }
+}
