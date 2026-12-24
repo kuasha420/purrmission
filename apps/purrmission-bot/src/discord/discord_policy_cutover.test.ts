@@ -96,6 +96,12 @@ describe('Discord Policy & DomainPorts Cutover Verification', () => {
       name: 'Prod Res',
       mode: 'ONE_OF_N',
     });
+    await repositories.guardians.add({
+      id: 'g-req-user-1',
+      resourceId: createdResource.id,
+      discordUserId: 'requester-user-1',
+      role: 'GUARDIAN',
+    });
     await repositories.resourceFields.create({
       resourceId: createdResource.id,
       name: 'DATABASE_URL',
@@ -194,6 +200,12 @@ describe('Discord Policy & DomainPorts Cutover Verification', () => {
       name: 'Prod TOTP Res',
       mode: 'ONE_OF_N',
     });
+    await repositories.guardians.add({
+      id: 'g-req-user-2',
+      resourceId: createdResource.id,
+      discordUserId: 'requester-user-2',
+      role: 'GUARDIAN',
+    });
 
     const mockReply = mock.fn(async () => {});
     const interaction = {
@@ -275,6 +287,78 @@ describe('Discord Policy & DomainPorts Cutover Verification', () => {
     const replyContent = firstCall.arguments[0].content;
     assert.match(replyContent, /Access request sent/);
     assert.match(replyContent, /req-totp-999/);
+  });
+
+  it('Raw-UUID Anti-Enumeration (P1-5): denies outsider without leaking resource name or creating request', async () => {
+    let requestCreated = false;
+    const repositories = createInMemoryRepositories();
+    const secretResource = await repositories.resources.create({
+      name: 'TOP-SECRET-PROD-DB',
+      mode: 'ONE_OF_N',
+    });
+    await repositories.resourceFields.create({
+      resourceId: secretResource.id,
+      name: 'DB_PASSWORD',
+      value: 'super-secret',
+    });
+
+    const replies: string[] = [];
+    const context = {
+      repositories,
+      services: {
+        resource: {
+          hasLinkedTOTP: async () => true,
+        },
+        ports: {
+          createApprovalRequest: async () => {
+            requestCreated = true;
+            return { success: true };
+          },
+        },
+      },
+    } as unknown as CommandContext;
+
+    // 1. /resource fields get
+    await handleResourceCommand(
+      {
+        id: 'outsider-field-get',
+        options: {
+          getSubcommandGroup: () => 'fields',
+          getSubcommand: () => 'get',
+          getString: (name: string) =>
+            name === 'resource-id' ? secretResource.id : name === 'name' ? 'DB_PASSWORD' : null,
+        },
+        user: { id: 'outsider-999' },
+        reply: async (payload: { content: string }) => {
+          replies.push(payload.content);
+        },
+      } as unknown as ChatInputCommandInteraction,
+      context
+    );
+
+    // 2. /resource 2fa get
+    await handleResourceCommand(
+      {
+        id: 'outsider-2fa-get',
+        options: {
+          getSubcommandGroup: () => '2fa',
+          getSubcommand: () => 'get',
+          getString: (name: string) => (name === 'resource-id' ? secretResource.id : null),
+        },
+        user: { id: 'outsider-999' },
+        reply: async (payload: { content: string }) => {
+          replies.push(payload.content);
+        },
+      } as unknown as ChatInputCommandInteraction,
+      context
+    );
+
+    assert.equal(requestCreated, false, 'Outsider raw UUID must not create approval requests');
+    assert.equal(replies.length, 2);
+    for (const msg of replies) {
+      assert.equal(msg, '❌ Resource not found or you do not have access.');
+      assert.doesNotMatch(msg, /TOP-SECRET-PROD-DB/);
+    }
   });
 
   it('Decision Parity: slash /access approve and button interaction both execute recordApprovalDecision with correlationId', async () => {

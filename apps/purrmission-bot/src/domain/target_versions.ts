@@ -87,11 +87,8 @@ export async function resolveTargetVersions(
         targetVersion = digestVersions('secret-bundle', ...fieldVersions);
       }
     } else {
-      // Legacy bulk-secret requests bind the whole secret-set version until #122 removes them.
-      targetType = 'RESOURCE';
-      targetId = resource.id;
-      canonicalTargetKey = null;
-      targetVersion = resource.version;
+      // Unscoped bulk-secret requests/grants are forbidden; require explicit key(s).
+      return null;
     }
   } else if (action === 'totp.code.read') {
     if (resource.totpAccountId) {

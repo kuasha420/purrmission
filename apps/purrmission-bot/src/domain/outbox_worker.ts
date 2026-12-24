@@ -1,13 +1,13 @@
-import type { Client } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type Client } from 'discord.js';
 import crypto from 'node:crypto';
 import { Repositories } from './repositories.js';
 import { SSRFSafeWebhookClient } from './webhook.js';
 import { logger } from '../logging/logger.js';
 import { AuditService, verifyOutboxIntegrity } from './audit.js';
-import type { OutboxEvent } from './models.js';
+import type { ApprovalRequest, OutboxEvent } from './models.js';
 import { correlationStorage } from '../logging/correlationContext.js';
 import { decryptValue } from '../infra/crypto.js';
-import { hasCapability } from './policy.js';
+import { getEffectiveGuardians, hasCapability } from './policy.js';
 import { createDiscordPrincipal } from './principal.js';
 
 export class OutboxIntegrityError extends Error {
@@ -263,9 +263,61 @@ export class OutboxWorker {
         eventType: event.eventType,
         errorType: error instanceof Error ? error.name : 'UnknownError',
       });
+      await this.repos.outbox.updateStatus(
+        event.id,
+        'DELIVERED_PENDING_AUDIT',
+        attempt,
+        'AUDIT_LOG_FAILED'
+      );
+      return;
     }
 
     await this.repos.outbox.markProcessed(event.id, attempt);
+  }
+
+  private buildGuardianNotificationMessage(
+    request: ApprovalRequest,
+    resourceId: string,
+    resourceName?: string
+  ): { content: string; components: ActionRowBuilder<ButtonBuilder>[] } {
+    const targetSummary =
+      request.canonicalKeySet && request.canonicalKeySet.length > 0
+        ? request.canonicalKeySet.join(', ')
+        : request.targetKey;
+    const safeReason =
+      request.reason && request.reason.length > 500
+        ? `${request.reason.slice(0, 499)}…`
+        : request.reason;
+    const lines = [
+      `🔐 **Approval request** for resource: **${resourceName ?? resourceId}**`,
+      `Request ID: \`${request.id}\``,
+      `Action: \`${request.action}\``,
+      ...(targetSummary ? [`Target: \`${targetSummary}\``] : []),
+      `Requester: <@${request.requesterId}>`,
+      ...(safeReason ? [`Reason: ${safeReason}`] : []),
+      `Expires: ${request.expiresAt.toISOString()}`,
+    ];
+
+    const rawContent = lines.join('\n');
+    const content = rawContent.length > 2000 ? `${rawContent.slice(0, 1999)}…` : rawContent;
+
+    const buttons = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`purrmission:approve:${request.id}`)
+        .setLabel('Approve')
+        .setStyle(ButtonStyle.Success)
+        .setEmoji('✅'),
+      new ButtonBuilder()
+        .setCustomId(`purrmission:deny:${request.id}`)
+        .setLabel('Deny')
+        .setStyle(ButtonStyle.Danger)
+        .setEmoji('❌')
+    );
+
+    return {
+      content,
+      components: [buttons],
+    };
   }
 
   private async handleGuardianNotification(event: OutboxEvent): Promise<'DELIVERED' | 'NOOP'> {
@@ -281,6 +333,9 @@ export class OutboxWorker {
     if (!request) {
       throw new Error(`ApprovalRequest not found: ${requestId}`);
     }
+
+    const resource = await this.repos.resources.findMetadataById(resourceId);
+    const dmPayload = this.buildGuardianNotificationMessage(request, resourceId, resource?.name);
 
     if (recipientId) {
       // Re-evaluate eligibility for the target guardian at delivery time
@@ -308,15 +363,13 @@ export class OutboxWorker {
         );
       });
 
-      await dm.send({
-        content: `🔐 Approval request for resource: ${resourceId}`,
-      });
+      await dm.send(dmPayload);
 
       return 'DELIVERED';
     }
 
-    // Legacy fan-out fallback if event was not bound to a specific recipient
-    const guardians = await this.repos.guardians.findByResourceId(resourceId);
+    // Effective-guardian fan-out when event was not bound to a specific recipient
+    const guardians = await getEffectiveGuardians(this.repos, resourceId);
     if (guardians.length === 0) {
       logger.warn('No guardians registered to receive notification', { resourceId });
       return 'NOOP';
@@ -324,15 +377,27 @@ export class OutboxWorker {
 
     let anyDelivered = false;
     for (const guardian of guardians) {
+      const guardianPrincipal = createDiscordPrincipal(guardian.discordUserId);
+      const authResult = await hasCapability(this.repos, guardianPrincipal, 'request.decide', {
+        resourceId,
+        requestId,
+      });
+      if (!authResult.allowed) {
+        logger.info('Guardian is not eligible to decide request, skipping delivery', {
+          recipientId: guardian.discordUserId,
+          requestId,
+          resourceId,
+        });
+        continue;
+      }
+
       try {
         const user = await this.discordClient.users.fetch(guardian.discordUserId);
         const dm = await user.createDM();
-        await dm.send({
-          content: `🔐 Approval request for resource: ${resourceId}`,
-        });
+        await dm.send(dmPayload);
         anyDelivered = true;
       } catch (err) {
-        logger.warn('Failed to deliver DM to individual guardian in fan-out fallback', {
+        logger.warn('Failed to deliver DM to individual guardian in fan-out', {
           guardianId: guardian.discordUserId,
           error: err instanceof Error ? err.message : String(err),
         });
@@ -367,14 +432,20 @@ export class OutboxWorker {
       }
 
       const secret = decryptValue(dest.encryptedSecret);
+      const deliveryId = event.deliveryId ?? event.id;
+      const stableNonce =
+        typeof event.payload.nonce === 'string' && event.payload.nonce.length > 0
+          ? event.payload.nonce
+          : deliveryId;
       const response = await SSRFSafeWebhookClient.send(dest.url, secret, {
-        deliveryId: event.deliveryId ?? event.id,
+        deliveryId,
         idempotencyKey: (event.payload.idempotencyKey as string) ?? event.id,
         eventType: 'APPROVAL_CALLBACK',
         requestId,
         resourceId: request.resourceId,
         status,
         targetVersion: request.targetVersion,
+        nonce: stableNonce,
       });
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -395,14 +466,20 @@ export class OutboxWorker {
 
     for (const dest of destinations) {
       const secret = decryptValue(dest.encryptedSecret);
+      const deliveryId = event.deliveryId ?? event.id;
+      const stableNonce =
+        typeof event.payload.nonce === 'string' && event.payload.nonce.length > 0
+          ? event.payload.nonce
+          : deliveryId;
       const response = await SSRFSafeWebhookClient.send(dest.url, secret, {
-        deliveryId: event.deliveryId ?? event.id,
+        deliveryId,
         idempotencyKey: (event.payload.idempotencyKey as string) ?? event.id,
         eventType: 'APPROVAL_CALLBACK',
         requestId,
         resourceId: request.resourceId,
         status,
         targetVersion: request.targetVersion,
+        nonce: stableNonce,
       });
 
       if (response.statusCode < 200 || response.statusCode >= 300) {

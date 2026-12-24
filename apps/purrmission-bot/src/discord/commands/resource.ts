@@ -21,6 +21,7 @@ import { handleResourceIdAutocomplete } from './resourceAutocomplete.js';
 import { createDiscordPrincipal } from '../../domain/principal.js';
 
 const MAX_RESOURCE_NAME_LENGTH = 100;
+const OPAQUE_RESOURCE_DENIAL = '❌ Resource not found or you do not have access.';
 
 /**
  * The /resource top-level command.
@@ -456,28 +457,37 @@ async function handleFieldsAdd(
 
   const { resources, resourceFields } = context.repositories;
 
-  // Check resource exists via metadata projection
-  const resource = await resources.findMetadataById(resourceId);
-  if (!resource) {
+  const canWrite = await hasResourceCapability(
+    context,
+    resourceId,
+    userId,
+    'secret.write',
+    name,
+    interaction.id
+  );
+  if (!canWrite) {
+    const canView = await hasResourceCapability(
+      context,
+      resourceId,
+      userId,
+      'resource.view',
+      undefined,
+      interaction.id
+    );
     await interaction.reply({
-      content: '❌ Resource not found.',
+      content: canView
+        ? '❌ You do not have permission to add fields to this resource.'
+        : OPAQUE_RESOURCE_DENIAL,
       ephemeral: true,
     });
     return;
   }
 
-  if (
-    !(await hasResourceCapability(
-      context,
-      resourceId,
-      userId,
-      'secret.write',
-      name,
-      interaction.id
-    ))
-  ) {
+  // Check resource exists via metadata projection only after authorization
+  const resource = await resources.findMetadataById(resourceId);
+  if (!resource) {
     await interaction.reply({
-      content: '❌ You do not have permission to add fields to this resource.',
+      content: OPAQUE_RESOURCE_DENIAL,
       ephemeral: true,
     });
     return;
@@ -585,28 +595,37 @@ async function handleFieldsList(
 
   const { resources, resourceFields } = context.repositories;
 
-  // Check resource exists via metadata projection
-  const resource = await resources.findMetadataById(resourceId);
-  if (!resource) {
+  const canList = await hasResourceCapability(
+    context,
+    resourceId,
+    userId,
+    'secret.metadata.read',
+    undefined,
+    interaction.id
+  );
+  if (!canList) {
+    const canView = await hasResourceCapability(
+      context,
+      resourceId,
+      userId,
+      'resource.view',
+      undefined,
+      interaction.id
+    );
     await interaction.reply({
-      content: '❌ Resource not found.',
+      content: canView
+        ? '❌ You do not have permission to list fields on this resource.'
+        : OPAQUE_RESOURCE_DENIAL,
       ephemeral: true,
     });
     return;
   }
 
-  if (
-    !(await hasResourceCapability(
-      context,
-      resourceId,
-      userId,
-      'secret.metadata.read',
-      undefined,
-      interaction.id
-    ))
-  ) {
+  // Check resource exists via metadata projection only after authorization
+  const resource = await resources.findMetadataById(resourceId);
+  if (!resource) {
     await interaction.reply({
-      content: '❌ You do not have permission to list fields on this resource.',
+      content: OPAQUE_RESOURCE_DENIAL,
       ephemeral: true,
     });
     return;
@@ -651,16 +670,6 @@ async function handleFieldsGet(
 
   const { resources, resourceFields } = context.repositories;
 
-  // Check resource exists via metadata projection
-  const resource = await resources.findMetadataById(resourceId);
-  if (!resource) {
-    await interaction.reply({
-      content: '❌ Resource not found.',
-      ephemeral: true,
-    });
-    return;
-  }
-
   const canReveal = await hasResourceCapability(
     context,
     resourceId,
@@ -670,8 +679,43 @@ async function handleFieldsGet(
     interaction.id
   );
   if (!canReveal) {
-    // Create approval request for field access
+    const canView = await hasResourceCapability(
+      context,
+      resourceId,
+      userId,
+      'resource.view',
+      undefined,
+      interaction.id
+    );
+    if (!canView) {
+      await interaction.reply({
+        content: OPAQUE_RESOURCE_DENIAL,
+        ephemeral: true,
+      });
+      return;
+    }
+
+    const resource = await resources.findMetadataById(resourceId);
+    if (!resource) {
+      await interaction.reply({
+        content: OPAQUE_RESOURCE_DENIAL,
+        ephemeral: true,
+      });
+      return;
+    }
+
+    // Create approval request for field access (caller already has safe visibility)
     await createFieldAccessRequest(interaction, context, resource.name, resourceId, name, userId);
+    return;
+  }
+
+  // Check resource exists via metadata projection only after authorization
+  const resource = await resources.findMetadataById(resourceId);
+  if (!resource) {
+    await interaction.reply({
+      content: OPAQUE_RESOURCE_DENIAL,
+      ephemeral: true,
+    });
     return;
   }
 
@@ -742,28 +786,37 @@ async function handleFieldsRemove(
 
   const { resources, resourceFields } = context.repositories;
 
-  // Check resource exists via metadata projection
-  const resource = await resources.findMetadataById(resourceId);
-  if (!resource) {
+  const canDelete = await hasResourceCapability(
+    context,
+    resourceId,
+    userId,
+    'secret.delete',
+    name,
+    interaction.id
+  );
+  if (!canDelete) {
+    const canView = await hasResourceCapability(
+      context,
+      resourceId,
+      userId,
+      'resource.view',
+      undefined,
+      interaction.id
+    );
     await interaction.reply({
-      content: '❌ Resource not found.',
+      content: canView
+        ? '❌ You do not have permission to remove fields from this resource.'
+        : OPAQUE_RESOURCE_DENIAL,
       ephemeral: true,
     });
     return;
   }
 
-  if (
-    !(await hasResourceCapability(
-      context,
-      resourceId,
-      userId,
-      'secret.delete',
-      name,
-      interaction.id
-    ))
-  ) {
+  // Check resource exists via metadata projection only after authorization
+  const resource = await resources.findMetadataById(resourceId);
+  if (!resource) {
     await interaction.reply({
-      content: '❌ You do not have permission to remove fields from this resource.',
+      content: OPAQUE_RESOURCE_DENIAL,
       ephemeral: true,
     });
     return;
@@ -823,24 +876,43 @@ async function handleLink2FA(
   const userId = interaction.user.id;
 
   const { resources } = context.repositories;
+  const principal = createDiscordPrincipal(userId, interaction.id);
 
-  // Check resource exists via metadata projection
+  const canLink = await hasCapability(context.repositories, principal, 'totp.link.manage', {
+    resourceId,
+    totpAccountId: accountId,
+    totpLinkOperation: 'LINK',
+  });
+  if (!canLink.allowed) {
+    const canView = await hasResourceCapability(
+      context,
+      resourceId,
+      userId,
+      'resource.view',
+      undefined,
+      interaction.id
+    );
+    await interaction.reply({
+      content: canView
+        ? '❌ You do not have permission to link a 2FA account to this resource.'
+        : OPAQUE_RESOURCE_DENIAL,
+      ephemeral: true,
+    });
+    return;
+  }
+
+  // Check resource exists via metadata projection only after authorization
   const resource = await resources.findMetadataById(resourceId);
   if (!resource) {
     await interaction.reply({
-      content: '❌ Resource not found.',
+      content: OPAQUE_RESOURCE_DENIAL,
       ephemeral: true,
     });
     return;
   }
 
   try {
-    await context.services.resource.linkTOTPAccount(
-      resourceId,
-      accountId,
-      createDiscordPrincipal(userId, interaction.id),
-      consentId
-    );
+    await context.services.resource.linkTOTPAccount(resourceId, accountId, principal, consentId);
 
     logger.info('Linked 2FA account to resource', {
       resourceId,
@@ -879,22 +951,44 @@ async function handleUnlink2FA(
   const userId = interaction.user.id;
 
   const { resources } = context.repositories;
+  const principal = createDiscordPrincipal(userId, interaction.id);
 
-  // Check resource exists via metadata projection
+  // Look up metadata internally so an external TOTP custody owner (without resource.view)
+  // can still unlink their own account per KB §6.7, while outsiders get an opaque denial.
   const resource = await resources.findMetadataById(resourceId);
+  const canUnlink = await hasCapability(context.repositories, principal, 'totp.link.manage', {
+    resourceId,
+    totpAccountId: resource?.totpAccountId ?? undefined,
+    totpLinkOperation: 'UNLINK',
+  });
+  if (!canUnlink.allowed) {
+    const canView = await hasResourceCapability(
+      context,
+      resourceId,
+      userId,
+      'resource.view',
+      undefined,
+      interaction.id
+    );
+    await interaction.reply({
+      content: canView
+        ? '❌ You do not have permission to unlink the 2FA account from this resource.'
+        : OPAQUE_RESOURCE_DENIAL,
+      ephemeral: true,
+    });
+    return;
+  }
+
   if (!resource) {
     await interaction.reply({
-      content: '❌ Resource not found.',
+      content: OPAQUE_RESOURCE_DENIAL,
       ephemeral: true,
     });
     return;
   }
 
   try {
-    await context.services.resource.unlinkTOTPAccount(
-      resourceId,
-      createDiscordPrincipal(userId, interaction.id)
-    );
+    await context.services.resource.unlinkTOTPAccount(resourceId, principal);
 
     logger.info('Unlinked 2FA account from resource', {
       resourceId,
@@ -932,16 +1026,6 @@ async function handleGet2FA(
 
   const { resources } = context.repositories;
 
-  // Check resource exists via metadata projection
-  const resource = await resources.findMetadataById(resourceId);
-  if (!resource) {
-    await interaction.reply({
-      content: '❌ Resource not found.',
-      ephemeral: true,
-    });
-    return;
-  }
-
   const canReveal = await hasResourceCapability(
     context,
     resourceId,
@@ -951,8 +1035,43 @@ async function handleGet2FA(
     interaction.id
   );
   if (!canReveal) {
-    // Create approval request for 2FA access
+    const canView = await hasResourceCapability(
+      context,
+      resourceId,
+      userId,
+      'resource.view',
+      undefined,
+      interaction.id
+    );
+    if (!canView) {
+      await interaction.reply({
+        content: OPAQUE_RESOURCE_DENIAL,
+        ephemeral: true,
+      });
+      return;
+    }
+
+    const resource = await resources.findMetadataById(resourceId);
+    if (!resource) {
+      await interaction.reply({
+        content: OPAQUE_RESOURCE_DENIAL,
+        ephemeral: true,
+      });
+      return;
+    }
+
+    // Create approval request for 2FA access (caller already has safe visibility)
     await create2FAAccessRequest(interaction, context, resource.name, resourceId, userId);
+    return;
+  }
+
+  // Check resource exists via metadata projection only after authorization
+  const resource = await resources.findMetadataById(resourceId);
+  if (!resource) {
+    await interaction.reply({
+      content: OPAQUE_RESOURCE_DENIAL,
+      ephemeral: true,
+    });
     return;
   }
 
@@ -1014,6 +1133,18 @@ async function createFieldAccessRequest(
 ): Promise<void> {
   const { resourceFields } = context.repositories;
   const principal = createDiscordPrincipal(requesterId, interaction.id);
+
+  // Enforce safe visibility before checking field existence
+  const canView = await hasCapability(context.repositories, principal, 'resource.view', {
+    resourceId,
+  });
+  if (!canView.allowed) {
+    await interaction.reply({
+      content: OPAQUE_RESOURCE_DENIAL,
+      ephemeral: true,
+    });
+    return;
+  }
 
   // Validate field still exists without decrypting before creating approval request
   const existingField = await resourceFields.findMetadataByResourceAndName(resourceId, fieldName);
@@ -1086,6 +1217,18 @@ async function create2FAAccessRequest(
 ): Promise<void> {
   const { resource: resourceService } = context.services;
   const principal = createDiscordPrincipal(requesterId, interaction.id);
+
+  // Enforce safe visibility before checking TOTP link state
+  const canView = await hasCapability(context.repositories, principal, 'resource.view', {
+    resourceId,
+  });
+  if (!canView.allowed) {
+    await interaction.reply({
+      content: OPAQUE_RESOURCE_DENIAL,
+      ephemeral: true,
+    });
+    return;
+  }
 
   // Validate TOTP account still linked before creating approval request (prevent race condition)
   if (!(await resourceService.hasLinkedTOTP(resourceId))) {

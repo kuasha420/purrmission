@@ -21,13 +21,36 @@ export const accessCommand = new SlashCommandBuilder()
   .addSubcommand((subcommand) =>
     subcommand
       .setName('request')
-      .setDescription('Request access to a protected resource')
+      .setDescription('Request scoped access to a protected resource')
       .addStringOption((option) =>
         option
           .setName('resource-id')
           .setDescription('ID of the resource to request access to')
           .setRequired(true)
           .setAutocomplete(true)
+      )
+      .addStringOption((option) =>
+        option
+          .setName('action')
+          .setDescription('Type of access to request')
+          .setRequired(true)
+          .addChoices(
+            { name: 'Secret field', value: 'secret.value.read' },
+            { name: 'Linked 2FA code', value: 'totp.code.read' }
+          )
+      )
+      .addStringOption((option) =>
+        option
+          .setName('field-name')
+          .setDescription('Exact secret field name (required for Secret field requests)')
+          .setRequired(false)
+      )
+      .addStringOption((option) =>
+        option
+          .setName('reason')
+          .setDescription('Reason for requesting access')
+          .setRequired(false)
+          .setMaxLength(500)
       )
   )
   .addSubcommand((subcommand) =>

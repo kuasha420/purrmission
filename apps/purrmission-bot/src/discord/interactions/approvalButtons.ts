@@ -144,9 +144,13 @@ export async function handleApprovalButton(
     const statusText = action === 'APPROVE' ? 'APPROVED' : 'DENIED';
     const statusColor = action === 'APPROVE' ? 0x00ff00 : 0xff0000;
 
-    // Get the original embed and update it
+    // Get the original embed and update it (guard against missing embed)
     const originalEmbed = interaction.message.embeds[0];
-    const updatedEmbed = EmbedBuilder.from(originalEmbed)
+    const updatedEmbed = (
+      originalEmbed
+        ? EmbedBuilder.from(originalEmbed)
+        : new EmbedBuilder().setTitle('🔐 Approval Request')
+    )
       .setColor(statusColor)
       .addFields({
         name: 'Decision',

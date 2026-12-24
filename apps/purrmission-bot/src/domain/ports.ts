@@ -86,8 +86,11 @@ export interface CallbackDestinationDTO {
   id: string;
   resourceId: string;
   url: string;
+  status: string;
   enabled: boolean;
   createdAt: Date;
+  verificationToken?: string;
+  secret?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -166,7 +169,14 @@ export interface DomainPorts {
     principal: Principal,
     resourceId: string,
     url: string,
-    secret: string,
+    secret?: string,
+    correlationId?: string
+  ): Promise<CallbackDestinationDTO>;
+  verifyCallback(
+    principal: Principal,
+    resourceId: string,
+    callbackId: string,
+    verificationToken: string,
     correlationId?: string
   ): Promise<CallbackDestinationDTO>;
   listCallbacks(
@@ -204,12 +214,20 @@ export interface DomainPorts {
     decision: 'APPROVE' | 'DENY',
     consentId?: string,
     correlationId?: string
-  ): Promise<{ success: boolean; error?: string }>;
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    errorCode?: 'NOT_FOUND' | 'FORBIDDEN' | 'CONFLICT';
+  }>;
   cancelApprovalRequest(
     principal: Principal,
     requestId: string,
     correlationId?: string
-  ): Promise<{ success: boolean; error?: string }>;
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    errorCode?: 'NOT_FOUND' | 'FORBIDDEN' | 'CONFLICT';
+  }>;
   getApprovalRequest(
     principal: Principal,
     requestId: string,

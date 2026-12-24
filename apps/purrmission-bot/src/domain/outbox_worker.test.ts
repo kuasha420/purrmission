@@ -10,7 +10,7 @@ import { OutboxWorker } from './outbox_worker.js';
 import { createServices, Services } from './services.js';
 import { createDiscordPrincipal } from './principal.js';
 import { SSRFSafeWebhookClient } from './webhook.js';
-import { DomainAuthorizationError, ValidationError } from './errors.js';
+import { NotFoundError, ValidationError } from './errors.js';
 import type { OutboxEvent } from './models.js';
 
 describe('OutboxWorker & Callback State Machine', () => {
@@ -202,11 +202,16 @@ describe('OutboxWorker & Callback State Machine', () => {
       // Add a second guardian
       await services.resource.addGuardian(env.resourceId, 'guardian-2', 'owner-1');
 
-      // Create an approval request
+      // Create a field for typed approval request
+      await services.resource.createField(env.resourceId, 'API_KEY', 'secret-val', ownerPrincipal);
+
+      // Create an approval request with an oversized reason to verify Discord 2000-char cap
       const reqRes = await services.approval.createApprovalRequest({
         resourceId: env.resourceId,
         principal: createDiscordPrincipal('requester-x'),
-        context: { requesterId: 'requester-x', reason: 'Deployment access' },
+        action: 'secret.value.read',
+        targetKey: 'API_KEY',
+        reason: `Deployment access ${'x'.repeat(2500)}`,
       });
       assert.equal(reqRes.success, true);
 
@@ -219,13 +224,21 @@ describe('OutboxWorker & Callback State Machine', () => {
       assert.deepEqual(recipients, ['guardian-2', 'owner-1']);
 
       // Deliver via worker
-      const dmsDelivered: { recipient: string; content: string }[] = [];
+      const dmsDelivered: {
+        recipient: string;
+        content: string;
+        components?: unknown[];
+      }[] = [];
       const mockDiscord = {
         users: {
           fetch: async (userId: string) => ({
             createDM: async () => ({
-              send: async (options: { content: string }) => {
-                dmsDelivered.push({ recipient: userId, content: options.content });
+              send: async (options: { content: string; components?: unknown[] }) => {
+                dmsDelivered.push({
+                  recipient: userId,
+                  content: options.content,
+                  components: options.components,
+                });
                 return { id: `msg-${userId}`, channelId: `ch-${userId}` };
               },
             }),
@@ -237,10 +250,21 @@ describe('OutboxWorker & Callback State Machine', () => {
       await worker.processEvents();
 
       assert.equal(dmsDelivered.length, 2);
-      // Ensure each DM is sent to the individual user without mentions of other guardians
+      // Ensure each DM is sent to the individual user without mentions of other guardians,
+      // and includes enriched request details + interactive Approve/Deny buttons (P1-7).
       for (const dm of dmsDelivered) {
         assert.ok(!dm.content.includes('<@guardian-2>') || dm.recipient === 'guardian-2');
         assert.ok(!dm.content.includes('<@owner-1>') || dm.recipient === 'owner-1');
+        assert.ok(reqRes.request);
+        assert.match(dm.content, new RegExp(reqRes.request.id));
+        assert.match(dm.content, /secret\.value\.read/);
+        assert.match(dm.content, /API_KEY/);
+        assert.match(dm.content, /<@requester-x>/);
+        assert.ok(
+          dm.content.length <= 2000,
+          'Guardian DM content must fit Discord 2000-char limit'
+        );
+        assert.equal(dm.components?.length, 1);
       }
     });
 
@@ -257,10 +281,14 @@ describe('OutboxWorker & Callback State Machine', () => {
       assert.ok(env.resourceId);
       await services.resource.addGuardian(env.resourceId, 'guardian-temp', 'owner-1');
 
+      await services.resource.createField(env.resourceId, 'API_KEY', 'secret-val', ownerPrincipal);
+
       const reqRes = await services.approval.createApprovalRequest({
         resourceId: env.resourceId,
         principal: createDiscordPrincipal('requester-y'),
-        context: { requesterId: 'requester-y', reason: 'Staging access' },
+        action: 'secret.value.read',
+        targetKey: 'API_KEY',
+        reason: 'Staging access',
       });
       assert.equal(reqRes.success, true);
 
@@ -332,7 +360,7 @@ describe('OutboxWorker & Callback State Machine', () => {
       );
       assert.ok(env.resourceId);
 
-      // 1. Attacker cannot create callback destination
+      // 1. Outsider attacker cannot create callback destination (non-enumerating NotFoundError)
       await assert.rejects(
         async () => {
           assert.ok(env.resourceId);
@@ -346,7 +374,7 @@ describe('OutboxWorker & Callback State Machine', () => {
             attackerPrincipal
           );
         },
-        (err) => err instanceof DomainAuthorizationError
+        (err) => err instanceof NotFoundError
       );
 
       // 2. Owner creates callback destination (starts in PENDING_VERIFICATION)
@@ -513,11 +541,20 @@ describe('OutboxWorker & Callback State Machine', () => {
           ownerPrincipal
         );
 
+        await services.resource.createField(
+          env.resourceId,
+          'HOOK_KEY',
+          'secret-val',
+          ownerPrincipal
+        );
+
         // Enqueue approval callback
         const reqRes = await services.approval.createApprovalRequest({
           resourceId: env.resourceId,
           principal: createDiscordPrincipal('requester-hook'),
-          context: { requesterId: 'requester-hook', reason: 'Test hook' },
+          action: 'secret.value.read',
+          targetKey: 'HOOK_KEY',
+          reason: 'Test hook',
         });
         assert.ok(reqRes.request);
 
@@ -551,6 +588,25 @@ describe('OutboxWorker & Callback State Machine', () => {
         const fetchedByDeliveryId = await repos.outbox.findByDeliveryId(callbackEvent.deliveryId);
         assert.ok(fetchedByDeliveryId);
         assert.equal(fetchedByDeliveryId.id, callbackEvent.id);
+
+        // Retry stability check: nonce must remain stable across retry attempts (P1-7)
+        const firstNonce = (receivedBody as Record<string, unknown>).nonce;
+        assert.ok(typeof firstNonce === 'string' && firstNonce.length > 0);
+        await outboxRepo.updateStatus(
+          callbackEvent.id,
+          'PENDING',
+          callbackEvent.attempts,
+          'HTTP_500'
+        );
+        // Force nextRetryAt into the past so worker re-claims immediately
+        callbackEvent.nextRetryAt = new Date(Date.now() - 1000);
+        await worker.processEvents();
+        const secondNonce = (receivedBody as Record<string, unknown>).nonce;
+        assert.equal(
+          secondNonce,
+          firstNonce,
+          'Webhook retry nonce must remain stable across retries'
+        );
       } finally {
         process.env.ALLOW_PRIVATE_WEBHOOKS = prevAllow;
         await new Promise<void>((resolve) => server.close(() => resolve()));

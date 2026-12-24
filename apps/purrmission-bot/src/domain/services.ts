@@ -40,7 +40,6 @@ import {
   ValidationError,
   ConflictError,
   NotFoundError,
-  DomainAuthorizationError,
 } from './errors.js';
 import { getEffectiveGuardians, hasCapability } from './policy.js';
 import {
@@ -251,7 +250,22 @@ export class ApprovalService {
     const authKind = principal.authKind;
     const authFamily = input.authFamily || authFamilyForPrincipal(principal);
     const audience = input.audience || principal.audience || 'purrmission-bot';
-    const action = input.action || 'resource.view';
+    const action = input.action;
+    if (action !== 'secret.value.read' && action !== 'totp.code.read') {
+      return {
+        success: false,
+        error: 'Unsupported approval request action. Must be secret.value.read or totp.code.read.',
+      };
+    }
+    const hasExplicitSecretKeys =
+      (Array.isArray(input.canonicalKeys) && input.canonicalKeys.length > 0) ||
+      (typeof input.targetKey === 'string' && input.targetKey.trim().length > 0);
+    if (action === 'secret.value.read' && !hasExplicitSecretKeys) {
+      return {
+        success: false,
+        error: 'Secret approval requests require explicit target key(s).',
+      };
+    }
     const reason = input.reason || null;
     const constraints = input.constraints || null;
     const idempotencyKey = input.idempotencyKey || null;
@@ -587,7 +601,78 @@ export class ApprovalService {
     if (!request) {
       return {
         success: false,
-        error: `Request not found: ${requestId}`,
+        errorCode: 'NOT_FOUND',
+        error: 'Request not found',
+      };
+    }
+
+    // Check authorization/visibility BEFORE revealing status or expiry (prevents existence/state oracle)
+    const authorization = await hasCapability(repositories, principal, 'request.decide', {
+      requestId,
+      resourceId: request.resourceId,
+    });
+
+    if (!authorization.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: 'DOMAIN',
+        operation: 'request.decide.authorize',
+        outcomeCode: 'DENIED',
+        capability: 'request.decide',
+        decisionCode: authorization.decisionCode,
+        reasonCode: authorization.reasonCode,
+        authoritySources: authorization.authoritySources,
+        targetType: 'APPROVAL_REQUEST',
+        targetId: request.id,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        resourceId: request.resourceId,
+        requestId: request.id,
+        payload: {},
+      });
+      if (authorization.reasonCode === 'SELF_APPROVAL_FORBIDDEN') {
+        logger.warn('Self-approval rejected', {
+          requestId,
+          guardianId: resolverId,
+        });
+        return {
+          success: false,
+          errorCode: 'FORBIDDEN',
+          error: 'Requesters cannot approve their own requests.',
+        };
+      }
+
+      const canViewOwn = await hasCapability(repositories, principal, 'request.view-own', {
+        requestId,
+        resourceId: request.resourceId,
+      });
+      const canViewQueue = canViewOwn.allowed
+        ? { allowed: true }
+        : await hasCapability(repositories, principal, 'request.queue.view', {
+            requestId,
+            resourceId: request.resourceId,
+          });
+      if (!canViewOwn.allowed && !canViewQueue.allowed) {
+        return {
+          success: false,
+          errorCode: 'NOT_FOUND',
+          error: 'Request not found',
+        };
+      }
+
+      logger.warn('Decision made without request.decide capability', {
+        requestId,
+        discordUserId: resolverId,
+        resourceId: request.resourceId,
+        reasonCode: authorization.reasonCode,
+      });
+      return {
+        success: false,
+        errorCode: 'FORBIDDEN',
+        error: 'User cannot decide requests for this resource',
       };
     }
 
@@ -595,6 +680,7 @@ export class ApprovalService {
     if (request.status !== 'PENDING') {
       return {
         success: false,
+        errorCode: 'CONFLICT',
         error: `Request is no longer pending (status: ${request.status})`,
         request,
       };
@@ -629,57 +715,9 @@ export class ApprovalService {
       });
       return {
         success: false,
+        errorCode: 'CONFLICT',
         error: 'Request has expired',
         request: { ...request, status: 'EXPIRED' },
-      };
-    }
-
-    const authorization = await hasCapability(repositories, principal, 'request.decide', {
-      requestId,
-      resourceId: request.resourceId,
-    });
-
-    if (!authorization.allowed) {
-      await this.audit.log({
-        eventFamily: 'AUTHORIZATION',
-        eventType: 'AUTHORIZATION_DECISION',
-        surface: 'DOMAIN',
-        operation: 'request.decide.authorize',
-        outcomeCode: 'DENIED',
-        capability: 'request.decide',
-        decisionCode: authorization.decisionCode,
-        reasonCode: authorization.reasonCode,
-        authoritySources: authorization.authoritySources,
-        targetType: 'APPROVAL_REQUEST',
-        targetId: request.id,
-        actorType: principal.type,
-        principalId: principal.id,
-        actorId: principal.subjectId,
-        authKind: principal.authKind,
-        resourceId: request.resourceId,
-        requestId: request.id,
-        payload: {},
-      });
-      if (authorization.reasonCode === 'SELF_APPROVAL_FORBIDDEN') {
-        logger.warn('Self-approval rejected', {
-          requestId,
-          guardianId: resolverId,
-        });
-        return {
-          success: false,
-          error: 'Requesters cannot approve their own requests.',
-        };
-      }
-
-      logger.warn('Decision made without request.decide capability', {
-        requestId,
-        discordUserId: resolverId,
-        resourceId: request.resourceId,
-        reasonCode: authorization.reasonCode,
-      });
-      return {
-        success: false,
-        error: 'User cannot decide requests for this resource',
       };
     }
 
@@ -724,7 +762,7 @@ export class ApprovalService {
             // Fail closed if resource, linked TOTP account, or account metadata is missing
             const resource = await repositories.resources.findById(request.resourceId, tx);
             if (!resource || !resource.totpAccountId) {
-              throw new AccessDeniedError(
+              throw new ForbiddenError(
                 'TOTP approval requires a currently linked TOTP account on the resource.'
               );
             }
@@ -733,7 +771,7 @@ export class ApprovalService {
               tx
             );
             if (!accountMetadata) {
-              throw new AccessDeniedError('Linked TOTP account could not be found.');
+              throw new ForbiddenError('Linked TOTP account could not be found.');
             }
             const expectedTargetVersion = digestVersions(
               'totp-link',
@@ -744,7 +782,7 @@ export class ApprovalService {
               request.targetId !== resource.totpAccountId ||
               request.targetVersion !== expectedTargetVersion
             ) {
-              throw new AccessDeniedError(
+              throw new ForbiddenError(
                 'TOTP account link or seed version changed while this approval request was pending.'
               );
             }
@@ -762,7 +800,7 @@ export class ApprovalService {
                 linkEnvelope.accountVersion !== accountMetadata.version ||
                 linkEnvelope.linkPolicyVersion !== resource.totpLinkVersion
               ) {
-                throw new AccessDeniedError(
+                throw new ForbiddenError(
                   'TOTP link envelope is missing, stale, or does not match current account custody and version.'
                 );
               }
@@ -773,7 +811,7 @@ export class ApprovalService {
                 !policy.allowedAuthFamilies.includes(request.authFamily) ||
                 !policy.allowedAudiences.includes(request.audience)
               ) {
-                throw new AccessDeniedError(
+                throw new ForbiddenError(
                   'The current TOTP link policy does not permit this delegated approval.'
                 );
               }
@@ -783,7 +821,7 @@ export class ApprovalService {
                 consent = await repositories.totp.findDelegationConsentById(consentId, tx);
               }
               if (!consent) {
-                throw new AccessDeniedError(
+                throw new ForbiddenError(
                   'Delegated TOTP approval requires an active, unconsumed TOTP delegation consent from the custody owner.'
                 );
               }
@@ -799,7 +837,7 @@ export class ApprovalService {
                 consent.accountVersion !== accountMetadata.version ||
                 consent.linkVersion !== resource.totpLinkVersion
               ) {
-                throw new AccessDeniedError(
+                throw new ForbiddenError(
                   'TOTP delegation consent bindings do not match the current account custody, version, operation, auth family, audience, or subject.'
                 );
               }
@@ -812,7 +850,7 @@ export class ApprovalService {
                 )
               );
               if (grantExpiresAt.getTime() <= nowMs) {
-                throw new AccessDeniedError(
+                throw new ForbiddenError(
                   'TOTP delegation consent grant expiry has already elapsed.'
                 );
               }
@@ -834,7 +872,7 @@ export class ApprovalService {
                 tx
               );
               if (!consumedConsent) {
-                throw new AccessDeniedError(
+                throw new ForbiddenError(
                   'TOTP delegation consent is invalid, expired, or was already consumed.'
                 );
               }
@@ -1114,9 +1152,17 @@ export class ApprovalService {
 
       return result;
     } catch (err) {
-      if (err instanceof AccessDeniedError || err instanceof ConflictError) {
+      if (err instanceof ConflictError) {
         return {
           success: false,
+          errorCode: 'CONFLICT',
+          error: err.message,
+        };
+      }
+      if (err instanceof ForbiddenError || err instanceof AccessDeniedError) {
+        return {
+          success: false,
+          errorCode: 'FORBIDDEN',
           error: err.message,
         };
       }
@@ -1134,11 +1180,15 @@ export class ApprovalService {
   async cancelApprovalRequest(
     requestId: string,
     principal: Principal
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    errorCode?: 'NOT_FOUND' | 'FORBIDDEN' | 'CONFLICT';
+  }> {
     const { repositories } = this.deps;
     const request = await repositories.approvalRequests.findById(requestId);
     if (!request) {
-      return { success: false, error: `Request not found: ${requestId}` };
+      return { success: false, errorCode: 'NOT_FOUND', error: 'Request not found' };
     }
 
     const authorization = await hasCapability(repositories, principal, 'request.cancel-own', {
@@ -1166,7 +1216,18 @@ export class ApprovalService {
         requestId: request.id,
         payload: {},
       });
-      return { success: false, error: 'Only the requester may cancel their own approval request.' };
+      const canViewQueue = await hasCapability(repositories, principal, 'request.queue.view', {
+        requestId,
+        resourceId: request.resourceId,
+      });
+      if (!canViewQueue.allowed) {
+        return { success: false, errorCode: 'NOT_FOUND', error: 'Request not found' };
+      }
+      return {
+        success: false,
+        errorCode: 'FORBIDDEN',
+        error: 'Only the requester may cancel their own approval request.',
+      };
     }
 
     try {
@@ -1208,6 +1269,13 @@ export class ApprovalService {
       });
       return { success: true };
     } catch (err) {
+      if (err instanceof ConflictError) {
+        return {
+          success: false,
+          errorCode: 'CONFLICT',
+          error: err.message,
+        };
+      }
       return {
         success: false,
         error: err instanceof Error ? err.message : String(err),
@@ -1926,6 +1994,12 @@ export class ResourceService {
     });
     const hasOwnerAccess = decision.allowed && decision.decisionCode === 'ALLOW';
     if (!hasOwnerAccess) {
+      const viewDecision = await this.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError('Only the Resource Owner can mint API keys.');
     }
 
@@ -2013,6 +2087,12 @@ export class ResourceService {
       resourceId,
     });
     if (!decision.allowed || decision.decisionCode !== 'ALLOW') {
+      const viewDecision = await this.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError('Only the Resource Owner can mint service credentials.');
     }
     if (!(await this.deps.repositories.resources.findById(resourceId))) {
@@ -2076,6 +2156,12 @@ export class ResourceService {
       resourceId,
     });
     if (!decision.allowed || decision.decisionCode !== 'ALLOW') {
+      const viewDecision = await this.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError('Only the Resource Owner can rotate API keys.');
     }
     return this.runTransaction(async (tx) => {
@@ -2157,6 +2243,12 @@ export class ResourceService {
     });
     const hasOwnerAccess = decision.allowed && decision.decisionCode === 'ALLOW';
     if (!hasOwnerAccess) {
+      const viewDecision = await this.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError('Only the Resource Owner can revoke credentials.');
     }
 
@@ -2216,7 +2308,18 @@ export class ResourceService {
       resourceId,
     });
     if (!decision.allowed) {
-      throw new Error('Access denied. Only the resource owner may list API keys.');
+      const viewDecision = await this.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
+      throw new ForbiddenError('Access denied. Only the resource owner may list API keys.');
+    }
+
+    const resource = await repositories.resources.findMetadataById(resourceId);
+    if (!resource) {
+      throw new NotFoundError('Resource not found');
     }
 
     return repositories.credentials.findByTarget('RESOURCE', resourceId);
@@ -2245,6 +2348,12 @@ export class ResourceService {
       totpLinkOperation: 'LINK',
     });
     if (!decision.allowed || decision.decisionCode !== 'ALLOW') {
+      const viewDecision = await this.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError(decision.safeExplanation);
     }
     await this.runTransaction(async (tx) => {
@@ -2254,21 +2363,19 @@ export class ResourceService {
         repositories.totp.findLinkConsentById(consentId, tx),
       ]);
       if (!resource || !account || !consent) {
-        throw new AccessDeniedError('Invalid TOTP link consent.');
+        throw new ForbiddenError('Invalid TOTP link consent.');
+      }
+      if (resource.totpAccountId || consent.usedAt || consent.accountVersion !== account.version) {
+        throw new ConflictError('TOTP resource is already linked or link consent is stale/used.');
       }
       if (
-        resource.totpAccountId ||
-        consent.usedAt ||
         consent.expiresAt <= new Date() ||
         consent.resourceId !== resourceId ||
         consent.accountId !== totpAccountId ||
-        consent.accountVersion !== account.version ||
         consent.ownerDiscordUserId !== account.ownerDiscordUserId ||
         consent.initiatingResourceOwnerId !== principal.subjectId
       ) {
-        throw new AccessDeniedError(
-          'TOTP link consent is stale, used, or does not match the link.'
-        );
+        throw new ForbiddenError('TOTP link consent is expired or does not match the link.');
       }
       const envelope = createTOTPLinkEnvelope({
         consentId,
@@ -2280,7 +2387,7 @@ export class ResourceService {
         delegationPolicy: parseTOTPDelegationPolicy(consent.delegationPolicy),
       });
       if (!(await repositories.totp.useLinkConsent(consentId, tx))) {
-        throw new AccessDeniedError('TOTP link consent was already consumed or expired.');
+        throw new ConflictError('TOTP link consent was already consumed or expired.');
       }
       await repositories.resources.update(
         resourceId,
@@ -2324,23 +2431,31 @@ export class ResourceService {
     const actorPrincipal = principal;
     const actorId = actorPrincipal.subjectId;
 
-    // Verify resource exists
-    const resource = await repositories.resources.findById(resourceId);
-    if (!resource) {
-      throw new Error(`Resource not found: ${resourceId}`);
-    }
-
-    if (!resource.totpAccountId) {
-      throw new Error('Resource is not linked to any TOTP account.');
-    }
+    // Look up metadata internally (never leaked to unauthorized callers) so TOTP custody owners
+    // without Resource Owner / resource.view roles can exercise self-unlink per KB §6.7.
+    const resource = await repositories.resources.findMetadataById(resourceId);
 
     const unlinkDecision = await this.evaluateCapability(actorPrincipal, 'totp.link.manage', {
       resourceId,
-      totpAccountId: resource.totpAccountId,
+      totpAccountId: resource?.totpAccountId ?? undefined,
       totpLinkOperation: 'UNLINK',
     });
     if (!unlinkDecision.allowed || unlinkDecision.decisionCode !== 'ALLOW') {
+      const viewDecision = await this.evaluateCapability(actorPrincipal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError(unlinkDecision.safeExplanation);
+    }
+
+    if (!resource) {
+      throw new NotFoundError(`Resource not found: ${resourceId}`);
+    }
+
+    if (!resource.totpAccountId) {
+      throw new NotFoundError('Resource is not linked to any TOTP account.');
     }
 
     // Update the resource to remove the linked TOTP account
@@ -2431,16 +2546,14 @@ export class ResourceService {
       { totpAccountId: accountId }
     );
     if (!authority.allowed || authority.decisionCode !== 'ALLOW') {
-      throw new AccessDeniedError(authority.safeExplanation);
+      throw new ForbiddenError(authority.safeExplanation);
     }
     const [account, resource] = await Promise.all([
       this.deps.repositories.totp.findMetadataById(accountId),
       this.deps.repositories.resources.findMetadataById(resourceId),
     ]);
     if (!account || !resource || account.ownerDiscordUserId !== principal.subjectId) {
-      throw new AccessDeniedError(
-        'Only the authenticated TOTP custody owner can consent to linking.'
-      );
+      throw new ForbiddenError('Only the authenticated TOTP custody owner can consent to linking.');
     }
     const initiatingOwnerAuthority = await hasCapability(
       this.deps.repositories,
@@ -2453,7 +2566,7 @@ export class ResourceService {
       }
     );
     if (!initiatingOwnerAuthority.allowed || initiatingOwnerAuthority.decisionCode !== 'ALLOW') {
-      throw new AccessDeniedError(
+      throw new ForbiddenError(
         'Link consent must name a current Resource or Project owner as its initiator.'
       );
     }
@@ -2507,10 +2620,10 @@ export class ResourceService {
     principal: Principal
   ): Promise<TOTPAccount> {
     if (!validatePrincipal(principal).valid) {
-      throw new AccessDeniedError('Authenticated TOTP custody principal is invalid.');
+      throw new ForbiddenError('Authenticated TOTP custody principal is invalid.');
     }
     if (input.ownerDiscordUserId !== principal.subjectId) {
-      throw new AccessDeniedError('A TOTP account can only be created for the authenticated user.');
+      throw new ForbiddenError('A TOTP account can only be created for the authenticated user.');
     }
 
     return this.runTransaction(async (tx) => {
@@ -2543,7 +2656,7 @@ export class ResourceService {
   /** Update personal TOTP metadata without ever putting recovery material in audit or logs. */
   async updateTOTPAccount(account: TOTPAccount, principal: Principal): Promise<TOTPAccount> {
     if (!validatePrincipal(principal).valid) {
-      throw new AccessDeniedError('Authenticated TOTP custody principal is invalid.');
+      throw new ForbiddenError('Authenticated TOTP custody principal is invalid.');
     }
     const current = await this.deps.repositories.totp.findMetadataById(account.id);
     if (
@@ -2551,7 +2664,7 @@ export class ResourceService {
       current.ownerDiscordUserId !== principal.subjectId ||
       account.ownerDiscordUserId !== current.ownerDiscordUserId
     ) {
-      throw new AccessDeniedError('Only the TOTP account owner can update the account.');
+      throw new ForbiddenError('Only the TOTP account owner can update the account.');
     }
 
     return this.runTransaction(async (tx) => {
@@ -2594,7 +2707,7 @@ export class ResourceService {
       accountName
     );
     if (!account || account.ownerDiscordUserId !== principal.subjectId) {
-      throw new AccessDeniedError('Only the TOTP account owner can update the backup key.');
+      throw new ForbiddenError('Only the TOTP account owner can update the backup key.');
     }
     const authority = await hasCapability(
       this.deps.repositories,
@@ -2603,7 +2716,7 @@ export class ResourceService {
       { totpAccountId: account.id }
     );
     if (!authority.allowed || authority.decisionCode !== 'ALLOW') {
-      throw new AccessDeniedError(authority.safeExplanation);
+      throw new ForbiddenError(authority.safeExplanation);
     }
     return this.runTransaction(async (tx) => {
       const updated = await this.deps.repositories.totp.updateBackupKey(account.id, backupKey, tx);
@@ -2647,7 +2760,15 @@ export class ResourceService {
   ): Promise<TOTPDelegationConsent> {
     // Evaluate capability outside the interactive SQLite transaction to avoid single-connection deadlock
     const resourceMeta = await this.deps.repositories.resources.findMetadataById(input.resourceId);
-    if (!resourceMeta?.totpAccountId) throw new AccessDeniedError('No linked TOTP account.');
+    if (!resourceMeta?.totpAccountId) {
+      const canView = await hasCapability(this.deps.repositories, principal, 'resource.view', {
+        resourceId: input.resourceId,
+      });
+      if (!canView.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
+      throw new NotFoundError('No linked TOTP account.');
+    }
     const authority = await hasCapability(
       this.deps.repositories,
       principal,
@@ -2655,12 +2776,18 @@ export class ResourceService {
       { totpAccountId: resourceMeta.totpAccountId }
     );
     if (!authority.allowed || authority.decisionCode !== 'ALLOW') {
-      throw new AccessDeniedError(authority.safeExplanation);
+      const canView = await hasCapability(this.deps.repositories, principal, 'resource.view', {
+        resourceId: input.resourceId,
+      });
+      if (!canView.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
+      throw new ForbiddenError(authority.safeExplanation);
     }
 
     return this.runTransaction(async (tx) => {
       const resource = await this.deps.repositories.resources.findById(input.resourceId, tx);
-      if (!resource?.totpAccountId) throw new AccessDeniedError('No linked TOTP account.');
+      if (!resource?.totpAccountId) throw new NotFoundError('No linked TOTP account.');
       const account = await this.deps.repositories.totp.findMetadataById(
         resource.totpAccountId,
         tx
@@ -2675,7 +2802,7 @@ export class ResourceService {
         envelope.resourceId !== resource.id ||
         envelope.linkPolicyVersion !== resource.totpLinkVersion
       )
-        throw new AccessDeniedError('Only the current authenticated custody owner may delegate.');
+        throw new ForbiddenError('Only the current authenticated custody owner may delegate.');
       const policy = envelope.delegationPolicy;
       if (
         !policy.allowDelegation ||
@@ -2684,9 +2811,7 @@ export class ResourceService {
         !policy.allowedAuthFamilies.includes(input.authFamily) ||
         !policy.allowedAudiences.includes(input.audience)
       )
-        throw new AccessDeniedError(
-          'The current TOTP link policy does not permit this delegation.'
-        );
+        throw new ForbiddenError('The current TOTP link policy does not permit this delegation.');
       const expiresAt = boundedConsentExpiry();
       const maxGrantExpiresAt = new Date(
         Math.min(expiresAt.getTime(), Date.now() + policy.maxGrantTtlSeconds * 1000)
@@ -2748,22 +2873,47 @@ export class ResourceService {
   ): Promise<string> {
     const { repositories } = this.deps;
     const userPrincipal = principal;
-
     const actorId = userPrincipal.subjectId;
 
-    // Check capability 'totp.code.read'
+    // Evaluate capability and visibility BEFORE checking resource existence or TOTP link state
     const evalResult = await hasCapability(repositories, userPrincipal, 'totp.code.read', {
       resourceId,
     });
+    const hasDirectAuthority = evalResult.allowed && evalResult.decisionCode === 'ALLOW';
+
+    if (!hasDirectAuthority && !grantId) {
+      const viewResult = await hasCapability(repositories, userPrincipal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewResult.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
+    }
 
     const resource = await repositories.resources.findById(resourceId);
     if (!resource || !resource.totpAccountId) {
-      throw new Error('No 2FA account linked to this resource.');
+      if (!hasDirectAuthority) {
+        const viewResult = await hasCapability(repositories, userPrincipal, 'resource.view', {
+          resourceId,
+        });
+        if (!viewResult.allowed) {
+          throw new NotFoundError('Resource not found');
+        }
+      }
+      throw new NotFoundError('No 2FA account linked to this resource.');
     }
 
     const accountMetadata = await repositories.totp.findMetadataById(resource.totpAccountId);
     if (!accountMetadata) {
-      throw new Error('TOTP account not found.');
+      if (!hasDirectAuthority) {
+        const viewResult = await hasCapability(repositories, userPrincipal, 'resource.view', {
+          resourceId,
+        });
+        if (!viewResult.allowed) {
+          throw new NotFoundError('Resource not found');
+        }
+      }
+      throw new NotFoundError('TOTP account not found.');
     }
 
     const linkEnvelope = validateTOTPLinkEnvelope(resource.totpDelegationEnvelope);
@@ -2776,7 +2926,21 @@ export class ResourceService {
     );
     let consumedGrantId: string | null = null;
 
-    if (evalResult.allowed && evalResult.decisionCode === 'ALLOW' && linkIsCurrent) {
+    const canSeeGrantDenial = async (suppliedGrantId?: string): Promise<boolean> => {
+      const viewResult = await hasCapability(repositories, userPrincipal, 'resource.view', {
+        resourceId,
+      });
+      if (viewResult.allowed) return true;
+      if (suppliedGrantId && repositories.approvalGrants) {
+        const grant = await repositories.approvalGrants.findById(suppliedGrantId);
+        if (grant && grant.resourceId === resourceId && grant.requesterId === actorId) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (hasDirectAuthority && linkIsCurrent) {
       // Direct access allowed (Resource Owner or Custody Owner)
     } else if (grantId && linkIsCurrent) {
       // Delegated access via Approval Grant
@@ -2786,7 +2950,10 @@ export class ResourceService {
         'totp.code.read'
       );
       if (!targetVersions) {
-        throw new AccessDeniedError('Resource target versions could not be resolved.');
+        if (!(await canSeeGrantDenial(grantId))) {
+          throw new NotFoundError('Resource not found');
+        }
+        throw new ForbiddenError('Resource target versions could not be resolved.');
       }
 
       const authFamily = authFamilyForPrincipal(userPrincipal);
@@ -2794,25 +2961,35 @@ export class ResourceService {
 
       const approvalService = this.deps.approval;
       if (!approvalService) {
-        throw new AccessDeniedError(
+        throw new ForbiddenError(
           'Approval service dependency not available for grant consumption.'
         );
       }
 
-      await this.runTransaction(async (tx) => {
-        await approvalService.consumeGrant(
-          grantId,
-          userPrincipal,
-          'totp.code.read',
-          targetVersions.targetVersion,
-          targetVersions.policyVersion,
-          {
-            requiredAuthFamily: authFamily,
-            requiredAudience: audience,
-          },
-          tx
-        );
-      });
+      try {
+        await this.runTransaction(async (tx) => {
+          await approvalService.consumeGrant(
+            grantId,
+            userPrincipal,
+            'totp.code.read',
+            targetVersions.targetVersion,
+            targetVersions.policyVersion,
+            {
+              requiredAuthFamily: authFamily,
+              requiredAudience: audience,
+            },
+            tx
+          );
+        });
+      } catch (err) {
+        if (err instanceof AccessDeniedError || err instanceof ConflictError) {
+          if (!(await canSeeGrantDenial(grantId))) {
+            throw new NotFoundError('Resource not found');
+          }
+          throw new ForbiddenError(err.message);
+        }
+        throw err;
+      }
       consumedGrantId = grantId;
     } else {
       void consentId;
@@ -2841,45 +3018,77 @@ export class ResourceService {
               : 'No direct TOTP code authority or approval grant',
         },
       });
+      if (!hasDirectAuthority && !(await canSeeGrantDenial(grantId))) {
+        throw new NotFoundError('Resource not found');
+      }
       if (!linkIsCurrent) {
-        throw new AccessDeniedError(
+        throw new ForbiddenError(
           'The TOTP link consent is stale or malformed; relink before revealing codes.'
         );
       }
-      throw new AccessDeniedError(
+      throw new ForbiddenError(
         'Delegated TOTP reveal requires a valid, unconsumed approval grant.'
       );
     }
 
-    // Load value-bearing custody data only after authorization and atomic consumption.
-    const account = await repositories.totp.findById(resource.totpAccountId);
-    if (!account || account.version !== accountMetadata.version) {
-      throw new AccessDeniedError('TOTP account changed during authorization.');
-    }
-
-    // Persist the authorized reveal record before materializing the code.
-    await this.audit.log({
-      eventFamily: 'TOTP_LIFECYCLE',
-      eventType: 'TOTP_CODE_REVEAL',
-      surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+    const revealAuditBase = {
+      eventFamily: 'TOTP_LIFECYCLE' as const,
+      eventType: 'TOTP_CODE_REVEAL' as const,
+      surface: correlationStorage.getStore()?.surface ?? ('DOMAIN' as const),
       operation: 'totp.code.reveal',
-      outcomeCode: 'SUCCESS',
-      capability: 'totp.code.read',
-      decisionCode: 'ALLOW',
-      reasonCode: consumedGrantId ? 'GRANT' : evalResult.reasonCode,
-      authoritySources: consumedGrantId ? ['APPROVAL_GRANT'] : evalResult.authoritySources,
-      targetType: 'TOTP_ACCOUNT',
-      targetId: account.id,
+      capability: 'totp.code.read' as const,
+      decisionCode: 'ALLOW' as const,
+      reasonCode: consumedGrantId ? ('GRANT' as const) : evalResult.reasonCode,
+      authoritySources: consumedGrantId
+        ? (['APPROVAL_GRANT'] as const)
+        : evalResult.authoritySources,
+      targetType: 'TOTP_ACCOUNT' as const,
+      targetId: accountMetadata.id,
       actorType: userPrincipal.type,
       principalId: userPrincipal.id,
       actorId,
       authKind: userPrincipal.authKind,
       resourceId,
       grantId: consumedGrantId,
-      payload: { totpAccountId: account.id },
+      payload: { totpAccountId: accountMetadata.id },
+    };
+
+    // Persist fail-closed authorized-reveal intent BEFORE decrypting custody data
+    await this.audit.log({
+      ...revealAuditBase,
+      authoritySources: [...revealAuditBase.authoritySources],
+      outcomeCode: 'QUEUED',
     });
 
-    const code = generateTOTPCode(account);
+    let code: string;
+    try {
+      const account = await repositories.totp.findById(resource.totpAccountId);
+      if (!account || account.version !== accountMetadata.version) {
+        throw new ConflictError('TOTP account changed during authorization.');
+      }
+      code = generateTOTPCode(account);
+    } catch (err) {
+      try {
+        await this.audit.log({
+          ...revealAuditBase,
+          authoritySources: [...revealAuditBase.authoritySources],
+          outcomeCode: 'FAILURE',
+        });
+      } catch (auditErr) {
+        logger.error('Failed to record TOTP_CODE_REVEAL failure outcome', {
+          resourceId,
+          totpAccountId: accountMetadata.id,
+          error: auditErr instanceof Error ? auditErr.message : String(auditErr),
+        });
+      }
+      throw err;
+    }
+
+    await this.audit.log({
+      ...revealAuditBase,
+      authoritySources: [...revealAuditBase.authoritySources],
+      outcomeCode: 'SUCCESS',
+    });
 
     return code;
   }
@@ -2908,31 +3117,69 @@ export class ResourceService {
         authKind: principal.authKind,
         payload: { reason: 'Personal TOTP owner required' },
       });
-      throw new AccessDeniedError(decision.safeExplanation);
+      throw new ForbiddenError(decision.safeExplanation);
     }
-    const account = await this.deps.repositories.totp.findById(totpAccountId);
-    if (!account || account.ownerDiscordUserId !== principal.subjectId) {
-      throw new AccessDeniedError('Only the personal TOTP owner may reveal this code.');
+    const accountMetadata = await this.deps.repositories.totp.findMetadataById(totpAccountId);
+    if (!accountMetadata || accountMetadata.ownerDiscordUserId !== principal.subjectId) {
+      throw new ForbiddenError('Only the personal TOTP owner may reveal this code.');
     }
-    await this.audit.log({
-      eventFamily: 'TOTP_LIFECYCLE',
-      eventType: 'TOTP_PERSONAL_CODE_REVEAL',
-      surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+
+    const revealAuditBase = {
+      eventFamily: 'TOTP_LIFECYCLE' as const,
+      eventType: 'TOTP_PERSONAL_CODE_REVEAL' as const,
+      surface: correlationStorage.getStore()?.surface ?? ('DOMAIN' as const),
       operation: 'totp.personal-code.reveal',
-      outcomeCode: 'SUCCESS',
-      capability: 'totp.code.read',
-      decisionCode: 'ALLOW',
+      capability: 'totp.code.read' as const,
+      decisionCode: 'ALLOW' as const,
       reasonCode: decision.reasonCode,
-      authoritySources: decision.authoritySources,
-      targetType: 'TOTP_ACCOUNT',
-      targetId: account.id,
+      authoritySources: [...decision.authoritySources],
+      targetType: 'TOTP_ACCOUNT' as const,
+      targetId: accountMetadata.id,
       actorType: principal.type,
       principalId: principal.id,
       actorId: principal.subjectId,
       authKind: principal.authKind,
-      payload: { totpAccountId: account.id },
+      payload: { totpAccountId: accountMetadata.id },
+    };
+
+    // Persist fail-closed authorized-reveal intent BEFORE decrypting custody data
+    await this.audit.log({
+      ...revealAuditBase,
+      outcomeCode: 'QUEUED',
     });
-    return generateTOTPCode(account);
+
+    let code: string;
+    try {
+      const account = await this.deps.repositories.totp.findById(totpAccountId);
+      if (
+        !account ||
+        account.ownerDiscordUserId !== principal.subjectId ||
+        account.version !== accountMetadata.version
+      ) {
+        throw new ConflictError('TOTP account changed during authorization.');
+      }
+      code = generateTOTPCode(account);
+    } catch (err) {
+      try {
+        await this.audit.log({
+          ...revealAuditBase,
+          outcomeCode: 'FAILURE',
+        });
+      } catch (auditErr) {
+        logger.error('Failed to record TOTP_PERSONAL_CODE_REVEAL failure outcome', {
+          totpAccountId,
+          error: auditErr instanceof Error ? auditErr.message : String(auditErr),
+        });
+      }
+      throw err;
+    }
+
+    await this.audit.log({
+      ...revealAuditBase,
+      outcomeCode: 'SUCCESS',
+    });
+
+    return code;
   }
 
   /**
@@ -2970,36 +3217,66 @@ export class ResourceService {
       );
     }
 
-    const account = await repositories.totp.findById(totpAccountId);
-    if (!account) {
+    const accountMetadata = await repositories.totp.findMetadataById(totpAccountId);
+    if (!accountMetadata) {
       throw new ResourceNotFoundError('TOTP account not found.');
     }
 
-    if (!account.backupKey) {
-      throw new ResourceNotFoundError('No recovery key/backup key configured for this account.');
-    }
-
-    // Persist the authorized reveal record before returning recovery material.
-    await this.audit.log({
-      eventFamily: 'TOTP_LIFECYCLE',
-      eventType: 'TOTP_RECOVERY_REVEAL',
-      surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+    const revealAuditBase = {
+      eventFamily: 'TOTP_LIFECYCLE' as const,
+      eventType: 'TOTP_RECOVERY_REVEAL' as const,
+      surface: correlationStorage.getStore()?.surface ?? ('DOMAIN' as const),
       operation: 'totp.recovery.reveal',
-      outcomeCode: 'SUCCESS',
-      capability: 'totp.recovery.read',
-      decisionCode: 'ALLOW',
+      capability: 'totp.recovery.read' as const,
+      decisionCode: 'ALLOW' as const,
       reasonCode: evalResult.reasonCode,
-      authoritySources: evalResult.authoritySources,
-      targetType: 'TOTP_ACCOUNT',
+      authoritySources: [...evalResult.authoritySources],
+      targetType: 'TOTP_ACCOUNT' as const,
       targetId: totpAccountId,
       actorType: principal.type,
       principalId: principal.id,
       actorId: principal.subjectId,
       authKind: principal.authKind,
       payload: { totpAccountId },
+    };
+
+    // Persist fail-closed authorized-reveal intent BEFORE decrypting recovery material
+    await this.audit.log({
+      ...revealAuditBase,
+      outcomeCode: 'QUEUED',
     });
 
-    return account.backupKey;
+    let recoveryKey: string;
+    try {
+      const account = await repositories.totp.findById(totpAccountId);
+      if (!account) {
+        throw new ResourceNotFoundError('TOTP account not found.');
+      }
+      if (!account.backupKey) {
+        throw new ResourceNotFoundError('No recovery key/backup key configured for this account.');
+      }
+      recoveryKey = account.backupKey;
+    } catch (err) {
+      try {
+        await this.audit.log({
+          ...revealAuditBase,
+          outcomeCode: 'FAILURE',
+        });
+      } catch (auditErr) {
+        logger.error('Failed to record TOTP_RECOVERY_REVEAL failure outcome', {
+          totpAccountId,
+          error: auditErr instanceof Error ? auditErr.message : String(auditErr),
+        });
+      }
+      throw err;
+    }
+
+    await this.audit.log({
+      ...revealAuditBase,
+      outcomeCode: 'SUCCESS',
+    });
+
+    return recoveryKey;
   }
 
   /**
@@ -3464,7 +3741,7 @@ export class ResourceService {
               actorPrincipal.type === 'SERVICE' ? ['SCOPED_CREDENTIAL'] : ['AUTHENTICATED_SUBJECT'],
             targetType: 'SECRET',
             targetId: `${resourceId}:${key}`,
-            actorType: actorPrincipal.type === 'SERVICE' ? 'SERVICE' : 'DISCORD_USER',
+            actorType: actorPrincipal.type,
             principalId: actorPrincipal.id,
             actorId: actorPrincipal.subjectId,
             authKind: actorPrincipal.authKind,
@@ -3558,24 +3835,59 @@ export class CallbackDestinationService {
     private readonly transaction: Repositories['transaction']
   ) {}
 
+  private ensureValidPrincipal(principal: Principal): void {
+    const check = validatePrincipal(principal);
+    if (!check.valid) {
+      throw new ForbiddenError(check.safeExplanation ?? 'Invalid principal authentication');
+    }
+  }
+
+  private async resolveOptionalProjectId(
+    resourceId: string,
+    providedProjectId?: string | null
+  ): Promise<string | undefined> {
+    if (providedProjectId) return providedProjectId;
+    const env = await this.repos.projects.findEnvironmentByResourceId(resourceId);
+    return env?.projectId ?? undefined;
+  }
+
+  private async throwVisibilityAwareDenied(
+    principal: Principal,
+    resourceId: string,
+    projectId: string | undefined,
+    explanation: string
+  ): Promise<never> {
+    const viewAuth = await hasCapability(this.repos, principal, 'resource.view', {
+      resourceId,
+      projectId,
+    });
+    if (!viewAuth.allowed) {
+      throw new NotFoundError('Resource not found.');
+    }
+    throw new ForbiddenError(explanation);
+  }
+
   async createDestination(
     input: {
       resourceId: string;
       projectId?: string;
       name?: string;
       url: string;
+      secret?: string;
     },
     principal: Principal
   ): Promise<{
     destination: CallbackDestinationMetadataProjection;
     secret: string;
+    secretGenerated: boolean;
     verificationToken: string;
   }> {
-    validatePrincipal(principal);
+    this.ensureValidPrincipal(principal);
+    const projectId = await this.resolveOptionalProjectId(input.resourceId, input.projectId);
 
     const auth = await hasCapability(this.repos, principal, 'callback.destination.manage', {
       resourceId: input.resourceId,
-      projectId: input.projectId,
+      projectId,
     });
 
     if (!auth.allowed) {
@@ -3595,10 +3907,20 @@ export class CallbackDestinationService {
         actorId: principal.subjectId,
         authKind: principal.authKind,
         resourceId: input.resourceId,
-        projectId: input.projectId,
+        projectId,
         payload: { name: input.name ?? null, url: sanitizeUrlForAudit(input.url) },
       });
-      throw new DomainAuthorizationError(auth.safeExplanation);
+      await this.throwVisibilityAwareDenied(
+        principal,
+        input.resourceId,
+        projectId,
+        auth.safeExplanation
+      );
+    }
+
+    const resource = await this.repos.resources.findMetadataById(input.resourceId);
+    if (!resource) {
+      throw new NotFoundError('Resource not found.');
     }
 
     // Validate URL scheme and format
@@ -3624,7 +3946,11 @@ export class CallbackDestinationService {
       throw new ValidationError(`Callback destination port ${port} is not allowed.`);
     }
 
-    const plaintextSecret = crypto.randomBytes(32).toString('hex');
+    if (input.secret !== undefined && (input.secret.length < 16 || input.secret.length > 256)) {
+      throw new ValidationError('Callback signing secret must be between 16 and 256 characters.');
+    }
+    const secretGenerated = input.secret === undefined;
+    const plaintextSecret = input.secret ?? crypto.randomBytes(32).toString('hex');
     const encryptedSecret = encryptValue(plaintextSecret);
     const verificationToken = crypto.randomUUID();
     const challengeExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
@@ -3633,7 +3959,7 @@ export class CallbackDestinationService {
       const dest = await this.repos.callbackDestinations.create(
         {
           resourceId: input.resourceId,
-          projectId: input.projectId ?? null,
+          projectId: projectId ?? null,
           name: input.name ?? null,
           url: input.url,
           keyId: 'default',
@@ -3662,7 +3988,7 @@ export class CallbackDestinationService {
           actorId: principal.subjectId,
           authKind: principal.authKind,
           resourceId: input.resourceId,
-          projectId: input.projectId,
+          projectId,
           payload: {
             destinationId: dest.id,
             name: input.name ?? null,
@@ -3689,6 +4015,7 @@ export class CallbackDestinationService {
         updatedAt: created.updatedAt,
       },
       secret: plaintextSecret,
+      secretGenerated,
       verificationToken,
     };
   }
@@ -3698,16 +4025,17 @@ export class CallbackDestinationService {
     token: string,
     principal: Principal
   ): Promise<CallbackDestinationMetadataProjection> {
-    validatePrincipal(principal);
+    this.ensureValidPrincipal(principal);
 
     const destination = await this.repos.callbackDestinations.findById(destinationId);
     if (!destination) {
       throw new NotFoundError('Callback destination not found.');
     }
 
+    const projectId = destination.projectId ?? undefined;
     const auth = await hasCapability(this.repos, principal, 'callback.destination.verify', {
       resourceId: destination.resourceId,
-      projectId: destination.projectId ?? undefined,
+      projectId,
     });
 
     if (!auth.allowed) {
@@ -3730,7 +4058,12 @@ export class CallbackDestinationService {
         projectId: destination.projectId,
         payload: { destinationId },
       });
-      throw new DomainAuthorizationError(auth.safeExplanation);
+      await this.throwVisibilityAwareDenied(
+        principal,
+        destination.resourceId,
+        projectId,
+        auth.safeExplanation
+      );
     }
 
     if (destination.status !== 'PENDING_VERIFICATION') {
@@ -3822,16 +4155,17 @@ export class CallbackDestinationService {
   }
 
   async rotateSecret(destinationId: string, principal: Principal): Promise<{ secret: string }> {
-    validatePrincipal(principal);
+    this.ensureValidPrincipal(principal);
 
     const destination = await this.repos.callbackDestinations.findById(destinationId);
     if (!destination) {
       throw new NotFoundError('Callback destination not found.');
     }
 
+    const projectId = destination.projectId ?? undefined;
     const auth = await hasCapability(this.repos, principal, 'callback.destination.manage', {
       resourceId: destination.resourceId,
-      projectId: destination.projectId ?? undefined,
+      projectId,
     });
 
     if (!auth.allowed) {
@@ -3854,7 +4188,12 @@ export class CallbackDestinationService {
         projectId: destination.projectId,
         payload: { destinationId },
       });
-      throw new DomainAuthorizationError(auth.safeExplanation);
+      await this.throwVisibilityAwareDenied(
+        principal,
+        destination.resourceId,
+        projectId,
+        auth.safeExplanation
+      );
     }
 
     const plaintextSecret = crypto.randomBytes(32).toString('hex');
@@ -3899,16 +4238,17 @@ export class CallbackDestinationService {
     destinationId: string,
     principal: Principal
   ): Promise<CallbackDestinationMetadataProjection> {
-    validatePrincipal(principal);
+    this.ensureValidPrincipal(principal);
 
     const destination = await this.repos.callbackDestinations.findById(destinationId);
     if (!destination) {
       throw new NotFoundError('Callback destination not found.');
     }
 
+    const projectId = destination.projectId ?? undefined;
     const auth = await hasCapability(this.repos, principal, 'callback.destination.manage', {
       resourceId: destination.resourceId,
-      projectId: destination.projectId ?? undefined,
+      projectId,
     });
 
     if (!auth.allowed) {
@@ -3931,7 +4271,12 @@ export class CallbackDestinationService {
         projectId: destination.projectId,
         payload: { destinationId },
       });
-      throw new DomainAuthorizationError(auth.safeExplanation);
+      await this.throwVisibilityAwareDenied(
+        principal,
+        destination.resourceId,
+        projectId,
+        auth.safeExplanation
+      );
     }
 
     await this.transaction(async (tx) => {
@@ -3967,16 +4312,17 @@ export class CallbackDestinationService {
   }
 
   async deleteDestination(destinationId: string, principal: Principal): Promise<void> {
-    validatePrincipal(principal);
+    this.ensureValidPrincipal(principal);
 
     const destination = await this.repos.callbackDestinations.findById(destinationId);
     if (!destination) {
       throw new NotFoundError('Callback destination not found.');
     }
 
+    const projectId = destination.projectId ?? undefined;
     const auth = await hasCapability(this.repos, principal, 'callback.destination.manage', {
       resourceId: destination.resourceId,
-      projectId: destination.projectId ?? undefined,
+      projectId,
     });
 
     if (!auth.allowed) {
@@ -3999,7 +4345,12 @@ export class CallbackDestinationService {
         projectId: destination.projectId,
         payload: { destinationId },
       });
-      throw new DomainAuthorizationError(auth.safeExplanation);
+      await this.throwVisibilityAwareDenied(
+        principal,
+        destination.resourceId,
+        projectId,
+        auth.safeExplanation
+      );
     }
 
     await this.transaction(async (tx) => {
@@ -4034,10 +4385,12 @@ export class CallbackDestinationService {
     resourceId: string,
     principal: Principal
   ): Promise<CallbackDestinationMetadataProjection[]> {
-    validatePrincipal(principal);
+    this.ensureValidPrincipal(principal);
+    const projectId = await this.resolveOptionalProjectId(resourceId);
 
     const auth = await hasCapability(this.repos, principal, 'callback.destination.view', {
       resourceId,
+      projectId,
     });
 
     if (!auth.allowed) {
@@ -4057,9 +4410,10 @@ export class CallbackDestinationService {
         actorId: principal.subjectId,
         authKind: principal.authKind,
         resourceId,
+        projectId,
         payload: { resourceId },
       });
-      throw new DomainAuthorizationError(auth.safeExplanation);
+      await this.throwVisibilityAwareDenied(principal, resourceId, projectId, auth.safeExplanation);
     }
 
     return this.repos.callbackDestinations.findMetadataByResourceId(resourceId);
@@ -4103,6 +4457,12 @@ export function createServices(baseDeps: {
     baseDeps.repositories.transaction
   );
 
+  const callbackDestinations = new CallbackDestinationService(
+    baseDeps.repositories,
+    audit,
+    baseDeps.repositories.transaction
+  );
+
   return {
     approval,
     resource,
@@ -4114,12 +4474,15 @@ export function createServices(baseDeps: {
       baseDeps.repositories.transaction
     ),
     project,
-    ports: new DomainPortsImpl(project, resource, approval, audit, baseDeps.repositories),
-    metadata: createRepositoryMetadataQueryService(baseDeps.repositories),
-    callbackDestinations: new CallbackDestinationService(
-      baseDeps.repositories,
+    ports: new DomainPortsImpl(
+      project,
+      resource,
+      approval,
       audit,
-      baseDeps.repositories.transaction
+      baseDeps.repositories,
+      callbackDestinations
     ),
+    metadata: createRepositoryMetadataQueryService(baseDeps.repositories),
+    callbackDestinations,
   };
 }

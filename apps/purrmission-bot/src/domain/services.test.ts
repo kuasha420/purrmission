@@ -223,7 +223,7 @@ describe('ResourceService', () => {
           createDiscordPrincipal(ownerId),
           'consent-1'
         ),
-        /Only Resource Owner can manage TOTP link/i
+        /Resource not found/i
       );
     });
   });

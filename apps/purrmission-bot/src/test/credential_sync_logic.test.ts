@@ -355,21 +355,33 @@ describe('Credential Sync Logic Smoke Test', () => {
     assert.strictEqual(isGuardian, true);
 
     // 4b. Guardian attempts to access (Simulate API Logic: call approval.findActiveApproval)
-    let activeApproval = await services.approval.findActiveApproval(resource.id, guardianId);
+    let activeApproval = await services.approval.findActiveApproval(
+      resource.id,
+      guardianId,
+      'secret.value.read',
+      'API_KEY'
+    );
     assert.strictEqual(activeApproval, null, 'Should be no active approval initially');
 
     // 4c. Create Request (Simulate API Logic)
     const requestResult = await services.approval.createApprovalRequest({
       resourceId: resource.id,
       principal: createDiscordPrincipal(guardianId),
-      context: { requesterId: guardianId, reason: 'Test Access' },
+      action: 'secret.value.read',
+      targetKey: 'API_KEY',
+      reason: 'Test Access',
     });
     assert.strictEqual(requestResult.success, true);
     assert.ok(requestResult.request);
     const reqId = requestResult.request.id;
 
     // Verify Pending State
-    activeApproval = await services.approval.findActiveApproval(resource.id, guardianId);
+    activeApproval = await services.approval.findActiveApproval(
+      resource.id,
+      guardianId,
+      'secret.value.read',
+      'API_KEY'
+    );
     assert.ok(activeApproval);
     assert.strictEqual(activeApproval.status, 'PENDING');
 
@@ -377,7 +389,12 @@ describe('Credential Sync Logic Smoke Test', () => {
     await services.approval.recordDecision(reqId, 'APPROVE', createDiscordPrincipal(ownerId));
 
     // Verify Approved State
-    activeApproval = await services.approval.findActiveApproval(resource.id, guardianId);
+    activeApproval = await services.approval.findActiveApproval(
+      resource.id,
+      guardianId,
+      'secret.value.read',
+      'API_KEY'
+    );
     assert.ok(activeApproval);
     assert.strictEqual(activeApproval.status, 'APPROVED');
 
@@ -404,11 +421,14 @@ describe('Credential Sync Logic Smoke Test', () => {
     assert.ok(env.resourceId, 'env.resourceId must be defined');
     const resourceId = env.resourceId;
 
-    // Create approval request with default expiration (24h)
+    await services.resource.upsertField(resourceId, 'API_KEY', 'secret-val-123');
+
+    // 4c. Create approval request with default expiration (24h)
     const result = await services.approval.createApprovalRequest({
       resourceId,
       principal: createDiscordPrincipal(requesterId),
-      context: { requesterId },
+      action: 'secret.value.read',
+      targetKey: 'API_KEY',
     });
     assert.strictEqual(result.success, true);
     assert.ok(result.request);
@@ -423,7 +443,12 @@ describe('Credential Sync Logic Smoke Test', () => {
     );
 
     // Verify active approval request is returned
-    let active = await services.approval.findActiveApproval(resourceId, requesterId);
+    let active = await services.approval.findActiveApproval(
+      resourceId,
+      requesterId,
+      'secret.value.read',
+      'API_KEY'
+    );
     assert.ok(active);
     assert.strictEqual(active.id, result.request.id);
 
@@ -434,7 +459,12 @@ describe('Credential Sync Logic Smoke Test', () => {
     rawReq.expiresAt = new Date(Date.now() - 60000); // 1 minute ago
 
     // Verify that findActiveApproval now ignores this request because it is expired
-    active = await services.approval.findActiveApproval(resourceId, requesterId);
+    active = await services.approval.findActiveApproval(
+      resourceId,
+      requesterId,
+      'secret.value.read',
+      'API_KEY'
+    );
     assert.strictEqual(active, null, 'Expired request should be ignored');
 
     // Run cleanupExpiredRequests and verify status changes to EXPIRED
