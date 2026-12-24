@@ -875,5 +875,20 @@ describe('TOTP custody boundaries', () => {
     );
     assert.equal(svcDecision.success, false);
     assert.equal(await repos.approvalGrants.findByRequestId(svcReq.request.id), null);
+
+    // 7. Resource-bound SERVICE credential with scopes: ['totp.code.read'] MUST fail closed in revealTOTPCode
+    const directServiceWithTotpScope: Principal = {
+      type: 'SERVICE',
+      id: 'svc-totp-scope-bypass',
+      subjectId: seedOwnerA,
+      authKind: 'SERVICE',
+      audience: 'service',
+      credentialTarget: { type: 'RESOURCE', id: resourceId },
+      scopes: ['resource.view', 'totp.code.read'],
+    };
+    await assert.rejects(
+      () => resourceService.revealTOTPCode(resourceId, directServiceWithTotpScope),
+      (err: Error) => err instanceof ForbiddenError
+    );
   });
 });

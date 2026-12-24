@@ -802,6 +802,47 @@ describe('adapter-neutral metadata query contracts', () => {
           targetVersion: 'target-v1',
         },
       },
+      {
+        action: 'secret.value.read',
+        target: {
+          kind: 'SECRET_BUNDLE',
+          resourceId: 'resource-a',
+          canonicalKeySet: ['ONLY_ONE'],
+          canonicalKeyDigest: digestCanonicalSecretKeySet(['ONLY_ONE']),
+          targetVersion: 'bundle-v1',
+        },
+      },
+      {
+        action: 'secret.value.read',
+        target: {
+          kind: 'SECRET_BUNDLE',
+          resourceId: 'resource-a',
+          canonicalKeySet: ['Z_KEY', 'A_KEY'],
+          canonicalKeyDigest: digestCanonicalSecretKeySet(['A_KEY', 'Z_KEY']),
+          targetVersion: 'bundle-v1',
+        },
+      },
+      {
+        action: 'secret.value.read',
+        target: {
+          kind: 'SECRET_BUNDLE',
+          resourceId: 'resource-a',
+          canonicalKeySet: ['A_KEY', 'Z_KEY'],
+          canonicalKeyDigest: 'sha256:bad',
+          targetVersion: 'bundle-v1',
+        },
+      },
+      {
+        action: 'secret.value.read',
+        target: {
+          kind: 'SECRET_BUNDLE',
+          resourceId: 'resource-a',
+          canonicalKeySet: ['A_KEY', 'Z_KEY'],
+          canonicalKeyDigest: digestCanonicalSecretKeySet(['A_KEY', 'Z_KEY']),
+          targetKey: 'A_KEY',
+          targetVersion: 'bundle-v1',
+        } as unknown as RequestMetadataRecord['target'],
+      },
     ];
 
     for (const malformed of malformedTargets) {
@@ -857,6 +898,19 @@ describe('adapter-neutral metadata query contracts', () => {
       },
       {
         ...common,
+        id: 'request-secret-bundle',
+        action: 'secret.value.read',
+        target: {
+          kind: 'SECRET_BUNDLE',
+          resourceId: 'resource-a',
+          canonicalKeySet: ['API_TOKEN', 'DATABASE_URL'],
+          canonicalKeyDigest: digestCanonicalSecretKeySet(['API_TOKEN', 'DATABASE_URL']),
+          targetVersion: 'bundle-v1',
+          encryptedValue: 'ciphertext-must-not-emit',
+        } as unknown as RequestMetadataRecord['target'],
+      },
+      {
+        ...common,
         id: 'request-resource',
         action: 'resource.view',
         target: {
@@ -885,15 +939,17 @@ describe('adapter-neutral metadata query contracts', () => {
       evaluator((capability) => ({ allowed: capability === 'request.view-own' }))
     ).listRequests(principal);
 
-    assert.equal(page.items.length, 3);
+    assert.equal(page.items.length, 4);
     assertNoProtectedProperties(page);
     for (const item of page.items) {
       const expectedKeys =
         item.target.kind === 'SECRET'
           ? ['kind', 'resourceId', 'targetKey', 'targetVersion']
-          : item.target.kind === 'TOTP_ACCOUNT'
-            ? ['kind', 'resourceId', 'targetVersion', 'totpAccountId']
-            : ['kind', 'resourceId', 'targetVersion'];
+          : item.target.kind === 'SECRET_BUNDLE'
+            ? ['canonicalKeyDigest', 'canonicalKeySet', 'kind', 'resourceId', 'targetVersion']
+            : item.target.kind === 'TOTP_ACCOUNT'
+              ? ['kind', 'resourceId', 'targetVersion', 'totpAccountId']
+              : ['kind', 'resourceId', 'targetVersion'];
       assert.deepEqual(Object.keys(item.target).sort(), expectedKeys.sort());
     }
   });
@@ -1100,7 +1156,11 @@ describe('adapter-neutral metadata query contracts', () => {
     assert.deepEqual(
       requests.items
         .map((item) =>
-          item.target.kind === 'SECRET' ? item.target.targetKey : item.target.totpAccountId
+          item.target.kind === 'SECRET'
+            ? item.target.targetKey
+            : item.target.kind === 'TOTP_ACCOUNT'
+              ? item.target.totpAccountId
+              : item.target.kind
         )
         .sort(),
       ['OWN_REQUEST_KEY', 'totp-visible']

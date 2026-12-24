@@ -2167,6 +2167,7 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         },
       });
       assert.equal(badBearerFields.statusCode, 400);
+      assert.equal(badBearerFields.headers['cache-control'], 'no-store');
 
       const missingSecretKeys = await server.inject({
         method: 'POST',
@@ -2178,6 +2179,7 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         },
       });
       assert.equal(missingSecretKeys.statusCode, 400);
+      assert.equal(missingSecretKeys.headers['cache-control'], 'no-store');
 
       // Out-of-range expiresInMs rejected with 400 (prevents Date overflow / unbounded lifetime)
       const invalidExpiryTooLarge = await server.inject({
@@ -2391,6 +2393,114 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         payload: { keys: ['API_TOKEN'], grantId: ownerApproval.grant.id },
       });
       assert.equal(replayRes.statusCode, 403);
+
+      // 11. Multi-key SECRET_BUNDLE via 202 reveal & Bearer POST /api/requests -> visible in GET /api/requests (own & queue) + intact cursor pagination
+      const invalidApiKeyRes = await server.inject({
+        method: 'POST',
+        url: '/api/requests',
+        payload: {
+          resourceId: resId,
+          apiKey: 'pur_invalid_key_0000',
+          action: 'secret.value.read',
+          targetKey: 'API_TOKEN',
+        },
+      });
+      assert.equal(invalidApiKeyRes.statusCode, 401);
+      assert.equal(invalidApiKeyRes.headers['cache-control'], 'no-store');
+
+      const bundleRequester = 'flow-bundle-requester-124';
+      const bundleRequesterToken = 'paw_wave_c_bundle_requester_0001';
+      await seedPawthyToken(bundleRequesterToken, bundleRequester, [...PAWTHY_SCOPES]);
+      await repositories.projects.addMember({
+        projectId: proj.id,
+        userId: bundleRequester,
+        role: 'READER',
+        addedBy: flowOwner,
+      });
+
+      const bundleBearerRes = await server.inject({
+        method: 'POST',
+        url: '/api/requests',
+        headers: { authorization: `Bearer ${bundleRequesterToken}` },
+        payload: {
+          resourceId: resId,
+          action: 'secret.value.read',
+          canonicalKeys: ['OTHER_KEY', 'API_TOKEN'],
+          reason: 'Multi-key Bearer bundle request',
+        },
+      });
+      assert.equal(bundleBearerRes.statusCode, 201);
+      assert.equal(bundleBearerRes.headers['cache-control'], 'no-store');
+      const bundleBearerId = bundleBearerRes.json().requestId as string;
+
+      // Also create a second multi-key request via opt-in 202 reveal (Guardian with no direct secret.value.read)
+      await services.ports.setSecrets(createDiscordPrincipal(flowOwner), {
+        projectId: proj.id,
+        envId: env.id,
+        secrets: { THIRD_KEY: 'wave-c-third-val' },
+      });
+      const bundle202Res = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${proj.id}/environments/${env.id}/secrets/reveal`,
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: { keys: ['THIRD_KEY', 'API_TOKEN'], requestApproval: true, reason: 'Bundle 202' },
+      });
+      assert.equal(bundle202Res.statusCode, 202);
+      assert.equal(bundle202Res.headers['cache-control'], 'no-store');
+      const bundle202Id = bundle202Res.json().requestId as string;
+      assert.deepEqual(bundle202Res.json().keys, ['API_TOKEN', 'THIRD_KEY']);
+
+      // Requester sees own SECRET_BUNDLE request via scope=own
+      const bundleOwnList = await server.inject({
+        method: 'GET',
+        url: `/api/requests?scope=own&status=PENDING&resourceId=${resId}`,
+        headers: { authorization: `Bearer ${bundleRequesterToken}` },
+      });
+      assert.equal(bundleOwnList.statusCode, 200);
+      assert.equal(bundleOwnList.headers['cache-control'], 'no-store');
+      const ownItems = bundleOwnList.json().items as Array<{
+        id: string;
+        target: { kind: string; canonicalKeySet?: string[]; canonicalKeyDigest?: string };
+      }>;
+      assert.equal(ownItems.length, 1);
+      assert.equal(ownItems[0]?.id, bundleBearerId);
+      assert.equal(ownItems[0]?.target.kind, 'SECRET_BUNDLE');
+      assert.deepEqual(ownItems[0]?.target.canonicalKeySet, ['API_TOKEN', 'OTHER_KEY']);
+      assert.ok(ownItems[0]?.target.canonicalKeyDigest?.startsWith('sha256:'));
+      assert.equal(bundleOwnList.json().nextCursor, null);
+
+      // Guardian queue sees BOTH SECRET_BUNDLE requests and paginates cleanly with limit=1
+      const seenQueueIds: string[] = [];
+      let queueCursor: string | null = null;
+      do {
+        const qs = new URLSearchParams({
+          scope: 'queue',
+          status: 'PENDING',
+          resourceId: resId,
+          limit: '1',
+        });
+        if (queueCursor) qs.set('cursor', queueCursor);
+        const pageRes = await server.inject({
+          method: 'GET',
+          url: `/api/requests?${qs.toString()}`,
+          headers: { authorization: `Bearer ${guardianQueueToken}` },
+        });
+        assert.equal(pageRes.statusCode, 200);
+        const pageBody = pageRes.json() as {
+          items: Array<{ id: string; status: string; target: { kind: string } }>;
+          nextCursor: string | null;
+        };
+        assert.ok(pageBody.items.length <= 1);
+        for (const item of pageBody.items) {
+          assert.equal(item.status, 'PENDING');
+          seenQueueIds.push(item.id);
+        }
+        queueCursor = pageBody.nextCursor;
+      } while (queueCursor !== null);
+      assert.ok(seenQueueIds.includes(bundleBearerId));
+      assert.ok(seenQueueIds.includes(bundle202Id));
+      assert.ok(seenQueueIds.includes(reqOwnedByRequester.request.id));
+      assert.equal(new Set(seenQueueIds).size, seenQueueIds.length);
     });
   });
 });

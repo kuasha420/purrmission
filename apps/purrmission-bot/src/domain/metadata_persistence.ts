@@ -2,8 +2,10 @@ import type { ApprovalRequestMetadataProjection, Environment, ResourceMetadata }
 import { hasCapability } from './policy.js';
 import type { Repositories } from './repositories.js';
 import {
+  canonicalizeSecretKeys,
   createMetadataSafeCapabilityEvaluator,
   createRelationshipSafeMetadataSource,
+  digestCanonicalSecretKeySet,
   MetadataQueryService,
   type EnvironmentMetadataRecord,
   type MetadataKind,
@@ -334,13 +336,48 @@ class RepositoryMetadataSource implements SubjectBoundMetadataSource {
     const action = request.action as RequestMetadataAction;
     let target: RequestMetadataRecord['target'];
     if (action === 'secret.value.read') {
-      if (!request.targetKey) return null;
-      target = {
-        kind: 'SECRET',
-        resourceId: resource.id,
-        targetKey: request.targetKey,
-        targetVersion: request.targetVersion,
-      };
+      if (
+        request.targetType === 'SECRET_BUNDLE' ||
+        (!request.targetKey && Array.isArray(request.canonicalKeySet))
+      ) {
+        if (
+          request.targetKey !== null ||
+          !Array.isArray(request.canonicalKeySet) ||
+          request.canonicalKeySet.length < 2 ||
+          typeof request.canonicalKeyDigest !== 'string' ||
+          request.canonicalKeyDigest.length === 0
+        ) {
+          return null;
+        }
+        let canonical: string[];
+        try {
+          canonical = canonicalizeSecretKeys(request.canonicalKeySet);
+        } catch {
+          return null;
+        }
+        if (
+          canonical.length !== request.canonicalKeySet.length ||
+          canonical.some((key, index) => key !== request.canonicalKeySet?.[index]) ||
+          digestCanonicalSecretKeySet(canonical) !== request.canonicalKeyDigest
+        ) {
+          return null;
+        }
+        target = {
+          kind: 'SECRET_BUNDLE',
+          resourceId: resource.id,
+          canonicalKeySet: canonical,
+          canonicalKeyDigest: request.canonicalKeyDigest,
+          targetVersion: request.targetVersion,
+        };
+      } else {
+        if (!request.targetKey) return null;
+        target = {
+          kind: 'SECRET',
+          resourceId: resource.id,
+          targetKey: request.targetKey,
+          targetVersion: request.targetVersion,
+        };
+      }
     } else if (action === 'totp.code.read') {
       if (!request.targetKey) return null;
       target = {
@@ -382,15 +419,35 @@ class RepositoryMetadataSource implements SubjectBoundMetadataSource {
   }
 
   async listRequestCandidates(subjectId: string, criteria: SubjectBoundMetadataCriteria) {
-    const candidates = page(
-      await this.requestsForSubject(subjectId),
-      criteria,
-      ({ id }) => id,
-      ({ createdAt, id }) => `${createdAt.toISOString()}\0${id}`
-    );
-    return (await Promise.all(candidates.map((request) => this.requestRecord(request)))).filter(
-      (record) => record !== null
-    );
+    const ordered = (await this.requestsForSubject(subjectId))
+      .map((request) => ({
+        request,
+        id: request.id,
+        sortKey: `${request.createdAt.toISOString()}\0${request.id}`
+          .normalize('NFKC')
+          .toLowerCase(),
+      }))
+      .filter(({ sortKey }) => !criteria.filter || sortKey.includes(criteria.filter))
+      .sort(
+        (left, right) => compareText(left.sortKey, right.sortKey) || compareText(left.id, right.id)
+      )
+      .filter(({ sortKey, id }) => {
+        if (!criteria.after) return true;
+        return (
+          compareText(sortKey, criteria.after.sortKey) > 0 ||
+          (sortKey === criteria.after.sortKey && compareText(id, criteria.after.id) > 0)
+        );
+      });
+
+    const projected: RequestMetadataRecord[] = [];
+    for (const { request } of ordered) {
+      const record = await this.requestRecord(request);
+      if (record !== null) {
+        projected.push(record);
+        if (projected.length >= criteria.limit) break;
+      }
+    }
+    return projected;
   }
 }
 
@@ -503,6 +560,18 @@ class RepositoryRelationshipVerifier implements MetadataRelationshipVerifier {
     }
     if (projected.target.kind === 'SECRET') {
       return request.targetKey === projected.target.targetKey;
+    }
+    if (projected.target.kind === 'SECRET_BUNDLE') {
+      const bundleTarget = projected.target;
+      return (
+        request.targetType === 'SECRET_BUNDLE' &&
+        request.targetKey === null &&
+        typeof request.canonicalKeyDigest === 'string' &&
+        request.canonicalKeyDigest === bundleTarget.canonicalKeyDigest &&
+        Array.isArray(request.canonicalKeySet) &&
+        request.canonicalKeySet.length === bundleTarget.canonicalKeySet.length &&
+        request.canonicalKeySet.every((key, index) => key === bundleTarget.canonicalKeySet[index])
+      );
     }
     if (projected.target.kind === 'TOTP_ACCOUNT') {
       return request.targetKey === projected.target.totpAccountId;

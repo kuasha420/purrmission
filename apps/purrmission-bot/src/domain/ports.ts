@@ -207,7 +207,12 @@ export interface DomainPorts {
       audience?: string;
     },
     correlationId?: string
-  ): Promise<{ success: boolean; request?: ApprovalRequest; error?: string }>;
+  ): Promise<{
+    success: boolean;
+    request?: ApprovalRequest;
+    error?: string;
+    errorCode?: 'RATE_LIMITED';
+  }>;
   recordApprovalDecision(
     principal: Principal,
     requestId: string,

@@ -2055,6 +2055,7 @@ export class PrismaApprovalRequestRepository implements ApprovalRequestRepositor
       targetType: true,
       targetId: true,
       targetKey: true,
+      canonicalKeySet: true,
       canonicalKeyDigest: true,
       targetVersion: true,
       policyVersion: true,
@@ -2063,15 +2064,50 @@ export class PrismaApprovalRequestRepository implements ApprovalRequestRepositor
     } as const;
   }
 
+  private mapMetadataRow(row: {
+    id: string;
+    resourceId: string;
+    projectId: string | null;
+    environmentId: string | null;
+    status: string;
+    requesterId: string;
+    requesterType: string;
+    authKind: string;
+    authFamily: string;
+    audience: string;
+    action: string;
+    targetType: string;
+    targetId: string | null;
+    targetKey: string | null;
+    canonicalKeySet: Prisma.JsonValue | null;
+    canonicalKeyDigest: string | null;
+    targetVersion: string;
+    policyVersion: string;
+    createdAt: Date;
+    expiresAt: Date;
+  }): ApprovalRequestMetadataProjection {
+    const canonicalKeySet =
+      Array.isArray(row.canonicalKeySet) &&
+      row.canonicalKeySet.every((key): key is string => typeof key === 'string')
+        ? row.canonicalKeySet
+        : null;
+    return {
+      ...row,
+      status: row.status as ApprovalRequestMetadataProjection['status'],
+      canonicalKeySet,
+    };
+  }
+
   async findMetadataById(
     id: string,
     tx?: Prisma.TransactionClient
   ): Promise<ApprovalRequestMetadataProjection | null> {
     const client = tx || this.prisma;
-    return client.approvalRequest.findUnique({
+    const row = await client.approvalRequest.findUnique({
       where: { id },
       select: this.metadataSelect(),
     });
+    return row ? this.mapMetadataRow(row) : null;
   }
 
   async findMetadataByRequesterId(
@@ -2079,10 +2115,11 @@ export class PrismaApprovalRequestRepository implements ApprovalRequestRepositor
     tx?: Prisma.TransactionClient
   ): Promise<ApprovalRequestMetadataProjection[]> {
     const client = tx || this.prisma;
-    return client.approvalRequest.findMany({
+    const rows = await client.approvalRequest.findMany({
       where: { requesterId },
       select: this.metadataSelect(),
     });
+    return rows.map((row) => this.mapMetadataRow(row));
   }
 
   async findMetadataByResourceId(
@@ -2090,10 +2127,11 @@ export class PrismaApprovalRequestRepository implements ApprovalRequestRepositor
     tx?: Prisma.TransactionClient
   ): Promise<ApprovalRequestMetadataProjection[]> {
     const client = tx || this.prisma;
-    return client.approvalRequest.findMany({
+    const rows = await client.approvalRequest.findMany({
       where: { resourceId },
       select: this.metadataSelect(),
     });
+    return rows.map((row) => this.mapMetadataRow(row));
   }
 
   async findActiveByRequester(

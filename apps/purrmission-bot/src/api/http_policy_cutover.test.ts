@@ -8,6 +8,7 @@ import { createInMemoryRepositories } from '../domain/repositories.mock.js';
 import { Repositories } from '../domain/repositories.js';
 import { computeKeyedDigestRecord } from '../domain/crypto.js';
 import { createDiscordPrincipal } from '../domain/principal.js';
+import { RateLimiter } from '../infra/rateLimit.js';
 
 const mockDiscordClient = {
   isReady: () => true,
@@ -801,6 +802,68 @@ describe('HTTP Policy Cutover & Contract Conformance', () => {
       });
       assert.strictEqual(res.statusCode, 400);
       assert.deepStrictEqual(res.json(), { error: 'Invalid x-correlation-id header' });
+    });
+  });
+
+  describe('Approval Creation Rate Limiting (P2-1)', () => {
+    it('returns HTTP 429 with Retry-After and Cache-Control: no-store on rate limit', async () => {
+      const rateLimitToken = 'token-rate-limit-p2-1';
+      await createTokenCred(rateLimitToken, guardianUserId, [
+        'resource.view',
+        'request.create',
+        'secret.value.read',
+      ]);
+      const tightServices = createServices({
+        repositories,
+        rateLimiter: new RateLimiter(60_000, 1),
+      });
+      const tightServer = createHttpServer({
+        services: tightServices,
+        discordClient: mockDiscordClient,
+      });
+      await tightServer.ready();
+      try {
+        // First request consumes the single token
+        const first = await tightServer.inject({
+          method: 'POST',
+          url: '/api/requests',
+          headers: { Authorization: `Bearer ${rateLimitToken}` },
+          payload: {
+            resourceId,
+            action: 'secret.value.read',
+            targetKey: 'P14_KEY',
+          },
+        });
+        assert.notStrictEqual(first.statusCode, 429);
+
+        // Second request via Bearer POST /api/requests -> 429
+        const second = await tightServer.inject({
+          method: 'POST',
+          url: '/api/requests',
+          headers: { Authorization: `Bearer ${rateLimitToken}` },
+          payload: {
+            resourceId,
+            action: 'secret.value.read',
+            targetKey: 'P14_KEY',
+          },
+        });
+        assert.strictEqual(second.statusCode, 429);
+        assert.strictEqual(second.headers['retry-after'], '60');
+        assert.strictEqual(second.headers['cache-control'], 'no-store');
+
+        // Third request via opt-in reveal 202 path -> 429
+        const third = await tightServer.inject({
+          method: 'POST',
+          url: `/api/projects/${projectId}/environments/${envId}/secrets/reveal`,
+          headers: { Authorization: `Bearer ${rateLimitToken}` },
+          payload: { keys: ['P14_KEY'], requestApproval: true },
+        });
+        assert.strictEqual(third.statusCode, 429);
+        assert.strictEqual(third.headers['retry-after'], '60');
+        assert.strictEqual(third.headers['cache-control'], 'no-store');
+      } finally {
+        await tightServer.close();
+      }
     });
   });
 });

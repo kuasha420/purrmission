@@ -17,7 +17,6 @@ import {
 import { DomainError, ForbiddenError, NotFoundError } from '../domain/ports.js';
 import { ResourceNotFoundError } from '../domain/errors.js';
 import type { Capability, Principal } from '../domain/models.js';
-import type { RequestMetadataDTO } from '../domain/metadata_queries.js';
 import { createDiscordPrincipal } from '../domain/principal.js';
 import type { Services } from '../domain/services.js';
 import { logger } from '../logging/logger.js';
@@ -190,6 +189,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
 
   // Create approval request endpoint (Bearer or RESOURCE_API_KEY; never both)
   server.post<{ Body: CreateRequestBody }>('/api/requests', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const rawBody = (request.body || {}) as Record<string, unknown>;
     const hasAuthHeader = request.headers.authorization !== undefined;
     const hasApiKey = rawBody.apiKey !== undefined;
@@ -272,6 +272,16 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       );
 
       if (!result.success || !result.request) {
+        if (result.errorCode === 'RATE_LIMITED') {
+          return reply
+            .header('Cache-Control', 'no-store')
+            .header('Retry-After', '60')
+            .status(429)
+            .send({
+              error: 'slow_down',
+              message: result.error ?? 'Rate limit exceeded for approval request creation',
+            });
+        }
         logger.error('Failed to create Bearer approval request', {
           error: result.error,
         });
@@ -343,6 +353,16 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     );
 
     if (!result.success || !result.request) {
+      if (result.errorCode === 'RATE_LIMITED') {
+        return reply
+          .header('Cache-Control', 'no-store')
+          .header('Retry-After', '60')
+          .status(429)
+          .send({
+            error: 'slow_down',
+            message: result.error ?? 'Rate limit exceeded for approval request creation',
+          });
+      }
       logger.error('Failed to create approval request', {
         error: result.error,
       });
@@ -383,23 +403,13 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
         ...(limit !== undefined ? { limit } : {}),
         ...(cursor !== undefined ? { cursor } : {}),
         ...(filter !== undefined ? { filter } : {}),
-      });
-
-      const hasAllowedCapability = (item: RequestMetadataDTO, capability: Capability): boolean =>
-        item.capabilities.decisions.some(
-          (decision) => decision.capability === capability && decision.allowed
-        );
-
-      const items = page.items.filter((item) => {
-        if (status && item.status !== status) return false;
-        if (resourceId && item.resourceId !== resourceId) return false;
-        if (scope === 'own' && !hasAllowedCapability(item, 'request.view-own')) return false;
-        if (scope === 'queue' && !hasAllowedCapability(item, 'request.queue.view')) return false;
-        return true;
+        ...(status !== undefined ? { status } : {}),
+        ...(resourceId !== undefined ? { resourceId } : {}),
+        ...(scope !== undefined ? { scope } : {}),
       });
 
       return reply.header('Cache-Control', 'no-store').send({
-        items,
+        items: page.items,
         nextCursor: page.nextCursor,
       });
     }
@@ -841,7 +851,6 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     'secret.write',
     'secret.delete',
     'totp.metadata.read',
-    'totp.code.read',
     'request.create',
     'request.view-own',
     'request.cancel-own',
@@ -1313,6 +1322,16 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
           );
 
           if (!result.success || !result.request) {
+            if (result.errorCode === 'RATE_LIMITED') {
+              return rep
+                .header('Cache-Control', 'no-store')
+                .header('Retry-After', '60')
+                .status(429)
+                .send({
+                  error: 'slow_down',
+                  message: result.error ?? 'Rate limit exceeded for approval request creation',
+                });
+            }
             return rep
               .header('Cache-Control', 'no-store')
               .status(400)

@@ -35,6 +35,12 @@ export interface MetadataQuery {
   filter?: string;
 }
 
+export interface RequestMetadataQuery extends MetadataQuery {
+  status?: ApprovalStatus;
+  resourceId?: string;
+  scope?: 'all' | 'own' | 'queue';
+}
+
 export interface MetadataPage<T> {
   items: T[];
   nextCursor: string | null;
@@ -143,6 +149,16 @@ export interface SecretRequestTargetMetadataRecord {
   targetVersion: string;
 }
 
+export interface SecretBundleRequestTargetMetadataRecord {
+  kind: 'SECRET_BUNDLE';
+  resourceId: string;
+  canonicalKeySet: readonly string[];
+  canonicalKeyDigest: string;
+  targetKey?: never;
+  totpAccountId?: never;
+  targetVersion: string;
+}
+
 export interface ResourceRequestTargetMetadataRecord {
   kind: 'RESOURCE';
   resourceId: string;
@@ -161,6 +177,7 @@ export interface TOTPRequestTargetMetadataRecord {
 
 export type RequestTargetMetadataRecord =
   | SecretRequestTargetMetadataRecord
+  | SecretBundleRequestTargetMetadataRecord
   | ResourceRequestTargetMetadataRecord
   | TOTPRequestTargetMetadataRecord;
 
@@ -854,18 +871,51 @@ function validateRequestMetadata(record: RequestMetadataRecord): void {
         record.action !== 'secret.value.read' ||
         typeof target.targetKey !== 'string' ||
         target.targetKey.length === 0 ||
-        'totpAccountId' in target;
+        'totpAccountId' in target ||
+        'canonicalKeySet' in target ||
+        'canonicalKeyDigest' in target;
       break;
+    case 'SECRET_BUNDLE': {
+      let canonicalInvalid = true;
+      if (
+        Array.isArray(target.canonicalKeySet) &&
+        target.canonicalKeySet.length >= 2 &&
+        typeof target.canonicalKeyDigest === 'string' &&
+        target.canonicalKeyDigest.length > 0
+      ) {
+        try {
+          const canonical = canonicalizeSecretKeys(target.canonicalKeySet);
+          canonicalInvalid =
+            canonical.length !== target.canonicalKeySet.length ||
+            canonical.some((key, index) => key !== target.canonicalKeySet[index]) ||
+            digestCanonicalSecretKeySet(canonical) !== target.canonicalKeyDigest;
+        } catch {
+          canonicalInvalid = true;
+        }
+      }
+      targetInvalid =
+        record.action !== 'secret.value.read' ||
+        'targetKey' in target ||
+        'totpAccountId' in target ||
+        canonicalInvalid;
+      break;
+    }
     case 'RESOURCE':
       targetInvalid =
-        record.action !== 'resource.view' || 'targetKey' in target || 'totpAccountId' in target;
+        record.action !== 'resource.view' ||
+        'targetKey' in target ||
+        'totpAccountId' in target ||
+        'canonicalKeySet' in target ||
+        'canonicalKeyDigest' in target;
       break;
     case 'TOTP_ACCOUNT':
       targetInvalid =
         record.action !== 'totp.code.read' ||
         typeof target.totpAccountId !== 'string' ||
         target.totpAccountId.length === 0 ||
-        'targetKey' in target;
+        'targetKey' in target ||
+        'canonicalKeySet' in target ||
+        'canonicalKeyDigest' in target;
       break;
     default:
       targetInvalid = true;
@@ -883,6 +933,14 @@ function projectRequestTarget(target: RequestTargetMetadataRecord): RequestTarge
         kind: 'SECRET',
         resourceId: target.resourceId,
         targetKey: target.targetKey,
+        targetVersion: target.targetVersion,
+      };
+    case 'SECRET_BUNDLE':
+      return {
+        kind: 'SECRET_BUNDLE',
+        resourceId: target.resourceId,
+        canonicalKeySet: [...target.canonicalKeySet],
+        canonicalKeyDigest: target.canonicalKeyDigest,
         targetVersion: target.targetVersion,
       };
     case 'RESOURCE':
@@ -1206,7 +1264,7 @@ export class MetadataQueryService {
 
   async listRequests(
     principal: Principal,
-    query: MetadataQuery = {}
+    query: RequestMetadataQuery = {}
   ): Promise<MetadataPage<RequestMetadataDTO>> {
     const normalized = normalizeQuery('APPROVAL_REQUEST', query);
     const subjectId = metadataAuthorizationSubject(principal);
@@ -1215,9 +1273,11 @@ export class MetadataQueryService {
       (criteria) => this.source.listRequestCandidates(subjectId, criteria),
       (record: RequestMetadataRecord) => record.id,
       (record) => `${record.createdAt.toISOString()}\u0000${record.id}`,
-      (record) => {
+      async (record) => {
         validateRequestMetadata(record);
-        return authorizeRecord(
+        if (query.status && record.status !== query.status) return null;
+        if (query.resourceId && record.resourceId !== query.resourceId) return null;
+        const item = await authorizeRecord(
           principal,
           'APPROVAL_REQUEST',
           record,
@@ -1232,6 +1292,24 @@ export class MetadataQueryService {
           },
           this.evaluate
         );
+        if (!item) return null;
+        if (
+          query.scope === 'own' &&
+          !item.capabilities.decisions.some(
+            (decision) => decision.capability === 'request.view-own' && decision.allowed
+          )
+        ) {
+          return null;
+        }
+        if (
+          query.scope === 'queue' &&
+          !item.capabilities.decisions.some(
+            (decision) => decision.capability === 'request.queue.view' && decision.allowed
+          )
+        ) {
+          return null;
+        }
+        return item;
       }
     );
     return paginate(
