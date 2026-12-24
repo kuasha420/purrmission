@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -487,5 +487,213 @@ describe('legacy AuditLog populated upgrade', () => {
       () => restoreLegacyAuditLogs(tamperedManifest),
       /completion manifest integrity validation failed/
     );
+  });
+
+  it('normalizes SQLite integer epoch-ms createdAt on upgrade and passes idempotent re-runs', () => {
+    const epochMs = Date.parse('2026-01-01T00:00:00.000Z');
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+      CREATE TABLE "AuditLog" (
+        "id" TEXT NOT NULL PRIMARY KEY, "action" TEXT NOT NULL, "resourceId" TEXT,
+        "actorId" TEXT, "resolverId" TEXT, "status" TEXT NOT NULL, "context" TEXT,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO "AuditLog" VALUES
+        ('audit-int-1', 'FIELD_ACCESSED', 'resource-1', 'actor-1', NULL, 'SUCCESS',
+         '{"secret":"must-not-return"}', ${epochMs});
+    `);
+
+    assert.equal(stageLegacyAuditLogs(db).state, 'STAGED');
+    installFinalAuditTable(db);
+    assert.equal(restoreLegacyAuditLogs(db).state, 'RESTORED');
+
+    const stored = db
+      .prepare(
+        'SELECT "createdAt", typeof("createdAt") AS "createdAtType" FROM "AuditLog" WHERE "id" = ?'
+      )
+      .get('audit-int-1') as { createdAt: string; createdAtType: string };
+    assert.equal(stored.createdAtType, 'text');
+    assert.equal(stored.createdAt, '2026-01-01T00:00:00.000Z');
+
+    // Second idempotent pass must succeed without failing integrity validation.
+    assert.equal(stageLegacyAuditLogs(db).state, 'ALREADY_COMPLETE');
+    assert.equal(restoreLegacyAuditLogs(db).state, 'ALREADY_COMPLETE');
+
+    // Runtime AuditService integrity check must also pass on the normalized timestamp.
+    const audit = new AuditService(
+      { repositories: createInMemoryRepositories() },
+      {
+        auditIntegrityKey: Buffer.from(process.env.AUDIT_INTEGRITY_KEY ?? '', 'hex'),
+        auditIntegrityKeyId: process.env.AUDIT_INTEGRITY_KEY_ID ?? 'audit-test-v1',
+        outboxIntegrityKey: Buffer.from('22'.repeat(32), 'hex'),
+        outboxIntegrityKeyId: 'outbox-test-v1',
+        retentionDays: 365,
+        checkpointInterval: 1000,
+      }
+    );
+    const fullRow = db
+      .prepare('SELECT * FROM "AuditLog" WHERE "id" = ?')
+      .get('audit-int-1') as Record<string, unknown>;
+    const event: AuditLog = {
+      ...(fullRow as unknown as AuditLog),
+      authoritySources: JSON.parse(String(fullRow.authoritySources)),
+      payload: JSON.parse(String(fullRow.payload)),
+      createdAt: new Date(String(fullRow.createdAt)),
+    };
+    assert.equal(audit.verifyIntegrity(event), true);
+  });
+
+  it('verifies already-upgraded rows with integer createdAt signed with String(epochMs) and still rejects tampering', () => {
+    const canonicalizeLocal = (value: unknown): string => {
+      if (Array.isArray(value)) return `[${value.map(canonicalizeLocal).join(',')}]`;
+      if (value && typeof value === 'object') {
+        return `{${Object.entries(value as Record<string, unknown>)
+          .sort(([left], [right]) => left.localeCompare(right))
+          .map(([key, child]) => `${JSON.stringify(key)}:${canonicalizeLocal(child)}`)
+          .join(',')}}`;
+      }
+      if (typeof value === 'bigint') return JSON.stringify(value.toString());
+      return JSON.stringify(value);
+    };
+    const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+    const keyHex = process.env.AUDIT_INTEGRITY_KEY ?? '';
+    const keyId = process.env.AUDIT_INTEGRITY_KEY_ID ?? 'audit-test-v1';
+    const key = Buffer.from(keyHex, 'hex');
+    const hmac = (value: unknown) =>
+      createHmac('sha256', key).update(canonicalizeLocal(value)).digest('hex');
+
+    const epochMs = Date.parse('2026-01-02T00:00:00.000Z');
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+      CREATE TABLE "AuditLog" (
+        "id" TEXT NOT NULL PRIMARY KEY, "action" TEXT NOT NULL, "resourceId" TEXT,
+        "actorId" TEXT, "resolverId" TEXT, "status" TEXT NOT NULL, "context" TEXT,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO "AuditLog" VALUES
+        ('audit-legacy-num', 'FIELD_ACCESSED', 'resource-1', 'actor-1', NULL, 'SUCCESS',
+         NULL, ${epochMs});
+    `);
+    const sourceRow = db.prepare('SELECT * FROM "AuditLog" WHERE "id" = ?').get('audit-legacy-num');
+    const sourceChecksum = sha256(canonicalizeLocal(sourceRow));
+    installFinalAuditTable(db);
+    db.exec(`
+      CREATE TABLE "${legacyAuditUpgradeInternals.MANIFEST_TABLE}" (
+        "migration" TEXT NOT NULL PRIMARY KEY, "rowCount" INTEGER NOT NULL,
+        "sourceAggregateChecksum" TEXT NOT NULL, "transformedAggregateChecksum" TEXT NOT NULL,
+        "integrityKeyId" TEXT NOT NULL, "manifestHash" TEXT NOT NULL, "completedAt" TEXT NOT NULL
+      );
+      CREATE TABLE "${legacyAuditUpgradeInternals.ANCHOR_TABLE}" (
+        "id" TEXT NOT NULL PRIMARY KEY, "sourceChecksum" TEXT NOT NULL,
+        "transformedChecksum" TEXT NOT NULL, "integrityHash" TEXT NOT NULL,
+        "integrityKeyId" TEXT NOT NULL, "anchorHash" TEXT NOT NULL
+      );
+    `);
+
+    const payload = {
+      legacyStatus: 'SUCCESS',
+      legacyResolverPresent: false,
+      legacyContextDiscarded: false,
+      originalChecksum: sourceChecksum,
+    };
+    const unsigned = {
+      id: 'audit-legacy-num',
+      schemaVersion: 2,
+      eventFamily: 'LEGACY',
+      eventType: 'FIELD_ACCESSED',
+      surface: 'SYSTEM',
+      operation: 'legacy.import',
+      outcomeCode: 'SUCCESS',
+      capability: null,
+      decisionCode: 'ALLOW',
+      reasonCode: 'SERVICE',
+      targetType: 'RESOURCE',
+      targetId: 'resource-1',
+      authoritySources: [],
+      actorType: 'SERVICE',
+      principalId: 'legacy:audit-legacy-num',
+      actorId: 'actor-1',
+      authKind: 'SERVICE',
+      resolverType: null,
+      resolverId: null,
+      resourceId: 'resource-1',
+      projectId: null,
+      environmentId: null,
+      requestId: null,
+      grantId: null,
+      correlationId: null,
+      causationId: null,
+      statusCode: null,
+      durationMs: null,
+      retentionClass: 'SECURITY',
+      integrityKeyId: keyId,
+      payload,
+      createdAt: String(epochMs),
+    };
+    const legacySig = hmac(unsigned);
+    db.prepare(
+      `INSERT INTO "AuditLog" (
+        "id", "schemaVersion", "eventFamily", "eventType", "surface", "operation",
+        "outcomeCode", "decisionCode", "reasonCode", "targetType", "targetId",
+        "authoritySources", "actorType", "principalId", "actorId", "authKind",
+        "resolverType", "resolverId", "resourceId", "retentionClass", "integrityKeyId",
+        "integrityHash", "payload", "createdAt"
+      ) VALUES (?, 2, 'LEGACY', 'FIELD_ACCESSED', 'SYSTEM', 'legacy.import', 'SUCCESS', 'ALLOW', 'SERVICE', 'RESOURCE', 'resource-1',
+        '[]', 'SERVICE', 'legacy:audit-legacy-num', 'actor-1', 'SERVICE', NULL, NULL, 'resource-1', 'SECURITY', ?, ?, ?, ?)`
+    ).run('audit-legacy-num', keyId, legacySig, canonicalizeLocal(payload), String(epochMs));
+
+    const persistedRow = db
+      .prepare('SELECT * FROM "AuditLog" WHERE "id" = ?')
+      .get('audit-legacy-num') as Record<string, unknown>;
+    assert.equal(typeof persistedRow.createdAt, 'number');
+
+    const transformedChecksum = sha256(canonicalizeLocal(persistedRow));
+    const anchor = {
+      id: 'audit-legacy-num',
+      sourceChecksum,
+      transformedChecksum,
+      integrityHash: legacySig,
+      integrityKeyId: keyId,
+    };
+    db.prepare(
+      `INSERT INTO "${legacyAuditUpgradeInternals.ANCHOR_TABLE}" ("id", "sourceChecksum", "transformedChecksum", "integrityHash", "integrityKeyId", "anchorHash") VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      anchor.id,
+      anchor.sourceChecksum,
+      anchor.transformedChecksum,
+      anchor.integrityHash,
+      anchor.integrityKeyId,
+      hmac(anchor)
+    );
+
+    const manifest = {
+      migration: legacyAuditUpgradeInternals.MIGRATION,
+      rowCount: 1,
+      sourceAggregateChecksum: sha256(`audit-legacy-num:${sourceChecksum}`),
+      transformedAggregateChecksum: sha256(`audit-legacy-num:${legacySig}`),
+      integrityKeyId: keyId,
+      completedAt: '2026-01-02T00:00:00.000Z',
+    };
+    db.prepare(
+      `INSERT INTO "${legacyAuditUpgradeInternals.MANIFEST_TABLE}" ("migration", "rowCount", "sourceAggregateChecksum", "transformedAggregateChecksum", "integrityKeyId", "manifestHash", "completedAt") VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      manifest.migration,
+      manifest.rowCount,
+      manifest.sourceAggregateChecksum,
+      manifest.transformedAggregateChecksum,
+      manifest.integrityKeyId,
+      hmac(manifest),
+      manifest.completedAt
+    );
+
+    // Must accept the prior numeric-string HMAC signature cleanly.
+    assert.equal(stageLegacyAuditLogs(db).state, 'ALREADY_COMPLETE');
+    assert.equal(restoreLegacyAuditLogs(db).state, 'ALREADY_COMPLETE');
+
+    // Tampered createdAt or operation must still fail closed.
+    db.exec(
+      `UPDATE "AuditLog" SET "createdAt" = ${epochMs + 1000} WHERE "id" = 'audit-legacy-num'`
+    );
+    assert.throws(() => stageLegacyAuditLogs(db), /completed event integrity validation failed/);
   });
 });
