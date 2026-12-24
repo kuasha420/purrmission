@@ -62,6 +62,7 @@ export interface WebSessionRepository {
     input: CreateWebBearerTokenInput,
     tx?: Prisma.TransactionClient
   ): Promise<WebBearerToken>;
+  findBearerById(id: string, tx?: Prisma.TransactionClient): Promise<WebBearerToken | null>;
   findBearerBySecretDigest(
     secretDigest: string,
     tx?: Prisma.TransactionClient
@@ -300,6 +301,12 @@ export class PrismaWebSessionRepository implements WebSessionRepository {
       },
     });
     return this.mapBearer(row);
+  }
+
+  async findBearerById(id: string, tx?: Prisma.TransactionClient): Promise<WebBearerToken | null> {
+    const client = tx ?? this.prisma;
+    const row = await client.webBearerToken.findUnique({ where: { id } });
+    return row ? this.mapBearer(row) : null;
   }
 
   async findBearerBySecretDigest(

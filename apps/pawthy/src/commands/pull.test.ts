@@ -1046,4 +1046,45 @@ describe('Pull Command', () => {
       await fs.chmod(readOnlyDir, 0o755);
     }
   });
+
+  it('falls back to polling when SSE stream emits an oversized unterminated line (>64 KiB)', async () => {
+    let pollHits = 0;
+    const oversizedChunk = 'x'.repeat(65 * 1024);
+
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/secrets/reveal')) {
+        const body = parseBody<{ grantId?: string }>(init);
+        if (!body.grantId) {
+          return jsonResponse({ status: 'pending', requestId: 'req-oversized-sse' }, 202);
+        }
+        return jsonResponse({ secrets: { FALLBACK_KEY: 'recovered' } });
+      }
+      if (url.endsWith('/stream')) {
+        return sseResponse([oversizedChunk], {
+          closeAfterChunks: false,
+          signal: init?.signal ?? undefined,
+        });
+      }
+      if (url.includes('/api/requests/req-oversized-sse')) {
+        pollHits += 1;
+        return jsonResponse({
+          requestId: 'req-oversized-sse',
+          status: 'APPROVED',
+          grantId: 'grant-fallback-1',
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    mock.method(console, 'log', () => {});
+    mock.method(console, 'warn', () => {});
+    mock.method(console, 'error', () => {});
+
+    await pullCommand.parseAsync(['node', 'pawthy', 'pull']);
+
+    assert.ok(pollHits >= 1, 'Expected pull to fall back to polling after oversized SSE line');
+    const content = await fs.readFile(path.join(tempDir, '.env'), 'utf-8');
+    assert.ok(content.includes('FALLBACK_KEY=recovered'));
+  });
 });

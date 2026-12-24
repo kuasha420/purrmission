@@ -347,6 +347,24 @@ export class AuthService {
   }
 
   /**
+   * Lightweight read-only liveness check for long-lived streams (e.g. SSE).
+   * Verifies that a credential still exists, is not revoked, and has not expired.
+   */
+  async isCredentialActive(credentialId: string, now: Date = new Date()): Promise<boolean> {
+    const credential = await this.credentialRepo.findById(credentialId);
+    if (!credential) {
+      return false;
+    }
+    if (credential.revokedAt !== null) {
+      return false;
+    }
+    if (credential.expiresAt !== null && credential.expiresAt <= now) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * Validates a token and returns a fully-constructed Principal.
    */
   async validateToken(

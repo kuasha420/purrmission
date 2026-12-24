@@ -67,9 +67,39 @@ export interface ApiRequestOptions {
 export type CacheInvalidator = () => void;
 export type UnauthorizedListener = (error: ApiError) => void;
 
+export const MAX_QUERY_CACHE_ENTRIES = 100;
+export const DEFAULT_QUERY_CACHE_TTL_MS = 60_000;
+export const MAX_SECRET_CACHE_ENTRIES = 20;
+export const MAX_SECRET_CACHE_TTL_MS = 30_000;
+export const DEFAULT_SECRET_CACHE_TTL_MS = 30_000;
+
+const DISCORD_SNOWFLAKE_RE = /^[0-9]{17,20}$/;
+const DISCORD_AVATAR_HASH_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+interface QueryCacheEntry {
+  readonly value: unknown;
+  readonly expiresAt: number;
+}
+
+interface SecretCacheEntry {
+  readonly value: unknown;
+  readonly expiresAt: number;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
 export interface ApiClientConfig {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  /** Maximum bounded entries in the in-memory metadata query cache (default: 100). */
+  maxQueryCacheEntries?: number;
+  /** Default TTL in ms for metadata query cache entries (default: 60000ms). */
+  queryCacheTtlMs?: number;
+  /** Maximum bounded entries in the in-memory ephemeral secret cache (default: 20). */
+  maxSecretCacheEntries?: number;
+  /** Auto-expiry TTL in ms for ephemeral secrets (clamped <= 30000ms). */
+  secretCacheTtlMs?: number;
+  /** Injectable clock for deterministic TTL testing. */
+  now?: () => number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -143,6 +173,14 @@ function defaultMessageForStatus(status: number): string {
   }
 }
 
+function buildDiscordAvatarUrl(userId: string, avatarHash: string | null): string | null {
+  if (!avatarHash) return null;
+  if (!DISCORD_SNOWFLAKE_RE.test(userId) || !DISCORD_AVATAR_HASH_RE.test(avatarHash)) {
+    return null;
+  }
+  return `https://cdn.discordapp.com/avatars/${userId}/${avatarHash}.png`;
+}
+
 export function normalizeWebSessionResponse(raw: unknown): WebSessionDTO | null {
   if (!isRecord(raw)) return null;
   if (raw.authenticated === false) return null;
@@ -166,6 +204,13 @@ export function normalizeWebSessionResponse(raw: unknown): WebSessionDTO | null 
     readString(sessionRecord, 'id') ??
     'current';
 
+  const explicitAvatarUrl =
+    (nestedUser ? readNullableString(nestedUser, 'avatarUrl') : null) ??
+    readNullableString(raw, 'avatarUrl');
+  const rawAvatarHash =
+    (nestedUser ? readNullableString(nestedUser, 'avatar') : null) ??
+    readNullableString(raw, 'avatar');
+
   const user: WebSessionUser = {
     id: discordUserId,
     username:
@@ -175,9 +220,7 @@ export function normalizeWebSessionResponse(raw: unknown): WebSessionDTO | null 
     globalName:
       (nestedUser ? readNullableString(nestedUser, 'globalName') : null) ??
       readNullableString(raw, 'globalName'),
-    avatarUrl:
-      (nestedUser ? readNullableString(nestedUser, 'avatarUrl') : null) ??
-      readNullableString(raw, 'avatarUrl'),
+    avatarUrl: explicitAvatarUrl ?? buildDiscordAvatarUrl(discordUserId, rawAvatarHash),
   };
 
   return {
@@ -206,18 +249,46 @@ export function normalizeWebSessionResponse(raw: unknown): WebSessionDTO | null 
 export class ApiClient {
   readonly #baseUrl: string;
   readonly #fetchImpl: typeof fetch;
+  readonly #now: () => number;
+  readonly #maxQueryCacheEntries: number;
+  readonly #queryCacheTtlMs: number;
+  readonly #maxSecretCacheEntries: number;
+  readonly #secretCacheTtlMs: number;
   /** Strictly in-memory CSRF token hydrated from GET /api/auth/session. Never persisted to storage. */
   #csrfToken: string | null = null;
-  /** Ephemeral in-memory metadata query cache. Wiped on 401, logout, or role/session invalidation. */
-  readonly #queryCache = new Map<string, unknown>();
-  /** Ephemeral in-memory revealed secret/TOTP cache. Wiped on 401, logout, or explicit clear. */
-  readonly #secretCache = new Map<string, unknown>();
+  /** Bounded LRU+TTL in-memory metadata query cache. Wiped on 401, logout, or role/session invalidation. */
+  readonly #queryCache = new Map<string, QueryCacheEntry>();
+  /** Bounded LRU+auto-expiring TTL in-memory revealed secret/TOTP cache. Wiped on 401, logout, or explicit clear. */
+  readonly #secretCache = new Map<string, SecretCacheEntry>();
   readonly #cacheInvalidators = new Set<CacheInvalidator>();
   readonly #unauthorizedListeners = new Set<UnauthorizedListener>();
 
   constructor(config: ApiClientConfig = {}) {
     this.#baseUrl = (config.baseUrl ?? '').replace(/\/+$/, '');
     this.#fetchImpl = config.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+    this.#now = config.now ?? (() => Date.now());
+    this.#maxQueryCacheEntries = Math.max(
+      1,
+      Math.floor(config.maxQueryCacheEntries ?? MAX_QUERY_CACHE_ENTRIES)
+    );
+    this.#queryCacheTtlMs = Math.max(
+      1,
+      Math.floor(config.queryCacheTtlMs ?? DEFAULT_QUERY_CACHE_TTL_MS)
+    );
+    this.#maxSecretCacheEntries = Math.max(
+      1,
+      Math.min(
+        Math.floor(config.maxSecretCacheEntries ?? MAX_SECRET_CACHE_ENTRIES),
+        MAX_SECRET_CACHE_ENTRIES
+      )
+    );
+    this.#secretCacheTtlMs = Math.max(
+      1,
+      Math.min(
+        Math.floor(config.secretCacheTtlMs ?? DEFAULT_SECRET_CACHE_TTL_MS),
+        MAX_SECRET_CACHE_TTL_MS
+      )
+    );
   }
 
   hasCsrfToken(): boolean {
@@ -228,24 +299,114 @@ export class ApiClient {
     this.#csrfToken = token && token.length > 0 ? token : null;
   }
 
-  getCachedQuery<T>(key: string): T | undefined {
-    return this.#queryCache.get(key) as T | undefined;
+  #pruneExpiredQueries(now: number): void {
+    for (const [key, entry] of this.#queryCache.entries()) {
+      if (entry.expiresAt <= now) {
+        this.#queryCache.delete(key);
+      }
+    }
   }
 
-  setCachedQuery<T>(key: string, value: T): void {
-    this.#queryCache.set(key, value);
+  #deleteSecretEntry(key: string): void {
+    const existing = this.#secretCache.get(key);
+    if (existing) {
+      clearTimeout(existing.timer);
+      this.#secretCache.delete(key);
+    }
+  }
+
+  getCachedQuery<T>(key: string): T | undefined {
+    const entry = this.#queryCache.get(key);
+    if (!entry) {
+      return undefined;
+    }
+    if (entry.expiresAt <= this.#now()) {
+      this.#queryCache.delete(key);
+      return undefined;
+    }
+    // Refresh LRU order on read.
+    this.#queryCache.delete(key);
+    this.#queryCache.set(key, entry);
+    return entry.value as T;
+  }
+
+  setCachedQuery<T>(key: string, value: T, ttlMs?: number): void {
+    const now = this.#now();
+    this.#queryCache.delete(key);
+    if (this.#queryCache.size >= this.#maxQueryCacheEntries) {
+      this.#pruneExpiredQueries(now);
+      while (this.#queryCache.size >= this.#maxQueryCacheEntries) {
+        const oldestKey = this.#queryCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.#queryCache.delete(oldestKey);
+      }
+    }
+    const effectiveTtlMs =
+      ttlMs !== undefined
+        ? Math.max(1, Math.min(Math.floor(ttlMs), this.#queryCacheTtlMs))
+        : this.#queryCacheTtlMs;
+    this.#queryCache.set(key, {
+      value,
+      expiresAt: now + effectiveTtlMs,
+    });
   }
 
   getEphemeralSecret<T>(key: string): T | undefined {
-    return this.#secretCache.get(key) as T | undefined;
+    const entry = this.#secretCache.get(key);
+    if (!entry) {
+      return undefined;
+    }
+    if (entry.expiresAt <= this.#now()) {
+      this.#deleteSecretEntry(key);
+      return undefined;
+    }
+    // Refresh LRU order on read.
+    this.#secretCache.delete(key);
+    this.#secretCache.set(key, entry);
+    return entry.value as T;
   }
 
-  setEphemeralSecret<T>(key: string, value: T): void {
-    this.#secretCache.set(key, value);
+  setEphemeralSecret<T>(key: string, value: T, ttlMs?: number): void {
+    const now = this.#now();
+    this.#deleteSecretEntry(key);
+    while (this.#secretCache.size >= this.#maxSecretCacheEntries) {
+      const oldestKey = this.#secretCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.#deleteSecretEntry(oldestKey);
+    }
+    const effectiveTtlMs = Math.max(
+      1,
+      Math.min(Math.floor(ttlMs ?? this.#secretCacheTtlMs), MAX_SECRET_CACHE_TTL_MS)
+    );
+    const timer = setTimeout(() => {
+      this.#secretCache.delete(key);
+    }, effectiveTtlMs);
+    if (
+      typeof timer === 'object' &&
+      timer !== null &&
+      'unref' in timer &&
+      typeof timer.unref === 'function'
+    ) {
+      timer.unref();
+    }
+    this.#secretCache.set(key, {
+      value,
+      expiresAt: now + effectiveTtlMs,
+      timer,
+    });
   }
 
   clearEphemeralSecrets(): void {
+    for (const entry of this.#secretCache.values()) {
+      clearTimeout(entry.timer);
+    }
     this.#secretCache.clear();
+  }
+
+  /** Clears both bounded metadata query cache and auto-expiring secret cache (canceling timers). */
+  clearCaches(): void {
+    this.#queryCache.clear();
+    this.clearEphemeralSecrets();
   }
 
   registerCacheInvalidator(invalidator: CacheInvalidator): () => void {
@@ -265,8 +426,7 @@ export class ApiClient {
   /** Wipes in-memory CSRF token, metadata caches, ephemeral secret caches, and external subscribers. */
   purgeSensitiveState(): void {
     this.#csrfToken = null;
-    this.#queryCache.clear();
-    this.#secretCache.clear();
+    this.clearCaches();
     for (const invalidate of this.#cacheInvalidators) {
       try {
         invalidate();
@@ -385,7 +545,7 @@ export class ApiClient {
 
     const data = (await this.#safeParseBody(response)) as T;
     if (method === 'GET' && options.cacheKey) {
-      this.#queryCache.set(options.cacheKey, data);
+      this.setCachedQuery(options.cacheKey, data);
     }
     return data;
   }

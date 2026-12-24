@@ -39,6 +39,7 @@ import type { Repositories } from '../repositories.js';
 const DISCORD_AUTHORIZE_URL = 'https://discord.com/oauth2/authorize';
 const DISCORD_TOKEN_URL = 'https://discord.com/api/oauth2/token';
 const DISCORD_ME_URL = 'https://discord.com/api/v10/users/@me';
+const DISCORD_OAUTH_FETCH_TIMEOUT_MS = 10_000;
 
 const DISCORD_SNOWFLAKE_REGEX = /^[0-9]{17,20}$/;
 const ENCODED_FORBIDDEN_REGEX = /%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)/i;
@@ -136,6 +137,7 @@ export class FetchDiscordOAuthClient implements DiscordOAuthClient {
         Accept: 'application/json',
       },
       body: body.toString(),
+      signal: AbortSignal.timeout(DISCORD_OAUTH_FETCH_TIMEOUT_MS),
     });
 
     if (!tokenResponse.ok) {
@@ -166,6 +168,7 @@ export class FetchDiscordOAuthClient implements DiscordOAuthClient {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',
       },
+      signal: AbortSignal.timeout(DISCORD_OAUTH_FETCH_TIMEOUT_MS),
     });
 
     if (!userResponse.ok) {
@@ -711,78 +714,93 @@ export class WebAuthService {
         Math.min(now.getTime() + config.sessionIdleTtlSeconds * 1000, absoluteExpiresAt.getTime())
       );
 
-      const rotatedSession = await this.runTransaction(async (tx) => {
-        await this.repositories.webSessions.revokeSessionWithBearers(
-          initiatingSession.id,
-          'rotated-recent-auth',
-          now,
-          tx
-        );
+      let rotatedSession: WebSession;
+      try {
+        rotatedSession = await this.runTransaction(async (tx) => {
+          const revoked = await this.repositories.webSessions.revokeSessionWithBearers(
+            initiatingSession.id,
+            'rotated-recent-auth',
+            now,
+            tx
+          );
+          if (!revoked.sessionRevoked) {
+            throw new OAuthCallbackError();
+          }
 
-        const created = await this.repositories.webSessions.createSession(
-          {
-            discordUserId: profile.id,
-            discordUsername: profile.username,
-            discordGlobalName: profile.globalName,
-            discordAvatar: profile.avatar,
-            secretDigest,
-            digestKeyId: config.sessionDigestKeys.activeKeyId,
-            csrfVersion: initiatingSession.csrfVersion + 1,
-            createdAt: now,
-            lastSeenAt: now,
-            idleExpiresAt,
-            absoluteExpiresAt,
-            recentAuthAt: now,
-            deviceLabel: deviceLabel ?? initiatingSession.deviceLabel,
-            lastUsedIp: lastUsedIp ?? initiatingSession.lastUsedIp,
-          },
-          tx
-        );
+          const created = await this.repositories.webSessions.createSession(
+            {
+              discordUserId: profile.id,
+              discordUsername: profile.username,
+              discordGlobalName: profile.globalName,
+              discordAvatar: profile.avatar,
+              secretDigest,
+              digestKeyId: config.sessionDigestKeys.activeKeyId,
+              csrfVersion: initiatingSession.csrfVersion + 1,
+              createdAt: now,
+              lastSeenAt: now,
+              idleExpiresAt,
+              absoluteExpiresAt,
+              recentAuthAt: now,
+              deviceLabel: deviceLabel ?? initiatingSession.deviceLabel,
+              lastUsedIp: lastUsedIp ?? initiatingSession.lastUsedIp,
+            },
+            tx
+          );
 
-        await this.audit.log(
-          {
-            eventFamily: 'AUTHENTICATION',
-            eventType: 'WEB_SESSION_ROTATE',
-            surface: this.surface,
-            operation: 'web.session.rotate',
-            outcomeCode: 'SUCCESS',
-            decisionCode: 'ALLOW',
-            reasonCode: 'AUTHENTICATED_SUBJECT',
-            authoritySources: ['AUTHENTICATED_SUBJECT'],
-            targetType: 'SESSION',
-            targetId: created.id,
-            actorType: 'WEB_SESSION',
-            principalId: created.id,
-            actorId: created.discordUserId,
-            authKind: 'WEB_SESSION',
-            payload: { purpose: 'recent-auth', rotatedFromSessionId: initiatingSession.id },
-          },
-          tx
-        );
+          await this.audit.log(
+            {
+              eventFamily: 'AUTHENTICATION',
+              eventType: 'WEB_SESSION_ROTATE',
+              surface: this.surface,
+              operation: 'web.session.rotate',
+              outcomeCode: 'SUCCESS',
+              decisionCode: 'ALLOW',
+              reasonCode: 'AUTHENTICATED_SUBJECT',
+              authoritySources: ['AUTHENTICATED_SUBJECT'],
+              targetType: 'SESSION',
+              targetId: created.id,
+              actorType: 'WEB_SESSION',
+              principalId: created.id,
+              actorId: created.discordUserId,
+              authKind: 'WEB_SESSION',
+              payload: { purpose: 'recent-auth', rotatedFromSessionId: initiatingSession.id },
+            },
+            tx
+          );
 
-        await this.audit.log(
-          {
-            eventFamily: 'AUTHENTICATION',
-            eventType: 'WEB_OAUTH_SUCCESS',
-            surface: this.surface,
-            operation: 'web.oauth.callback',
-            outcomeCode: 'SUCCESS',
-            decisionCode: 'ALLOW',
-            reasonCode: 'AUTHENTICATED_SUBJECT',
-            authoritySources: ['AUTHENTICATED_SUBJECT'],
-            targetType: 'SESSION',
-            targetId: created.id,
-            actorType: 'WEB_SESSION',
-            principalId: created.id,
-            actorId: created.discordUserId,
-            authKind: 'WEB_SESSION',
-            payload: { purpose: 'recent-auth', rotatedFromSessionId: initiatingSession.id },
-          },
-          tx
-        );
+          await this.audit.log(
+            {
+              eventFamily: 'AUTHENTICATION',
+              eventType: 'WEB_OAUTH_SUCCESS',
+              surface: this.surface,
+              operation: 'web.oauth.callback',
+              outcomeCode: 'SUCCESS',
+              decisionCode: 'ALLOW',
+              reasonCode: 'AUTHENTICATED_SUBJECT',
+              authoritySources: ['AUTHENTICATED_SUBJECT'],
+              targetType: 'SESSION',
+              targetId: created.id,
+              actorType: 'WEB_SESSION',
+              principalId: created.id,
+              actorId: created.discordUserId,
+              authKind: 'WEB_SESSION',
+              payload: { purpose: 'recent-auth', rotatedFromSessionId: initiatingSession.id },
+            },
+            tx
+          );
 
-        return created;
-      });
+          return created;
+        });
+      } catch (err: unknown) {
+        if (err instanceof OAuthCallbackError) {
+          await this.auditOAuthFailure(
+            'recent-auth',
+            'initiating_session_inactive',
+            initiatingSession.id
+          );
+        }
+        throw err;
+      }
 
       return {
         session: rotatedSession,
@@ -890,6 +908,41 @@ export class WebAuthService {
       returnTo: consumedAttempt.returnTo,
       redirectUrl: new URL(consumedAttempt.returnTo, config.webOrigin).toString(),
     };
+  }
+
+  /**
+   * Lightweight read-only liveness check for long-lived streams (e.g. SSE).
+   * Verifies that a WEB_SESSION or WEB_BEARER (and its parent session) is still
+   * unrevoked and unexpired without mutating lastSeenAt or emitting audit writes.
+   */
+  async isPrincipalActive(principal: Principal, now = this.nowFn()): Promise<boolean> {
+    if (principal.type === 'WEB_SESSION') {
+      const session = await this.repositories.webSessions.findSessionById(principal.id);
+      return (
+        session !== null &&
+        session.revokedAt === null &&
+        session.idleExpiresAt > now &&
+        session.absoluteExpiresAt > now
+      );
+    }
+
+    if (principal.type === 'WEB_BEARER') {
+      const bearer = await this.repositories.webSessions.findBearerById(principal.id);
+      if (!bearer || bearer.revokedAt !== null || bearer.expiresAt <= now) {
+        return false;
+      }
+      const parentSession = await this.repositories.webSessions.findSessionById(
+        bearer.parentSessionId
+      );
+      return (
+        parentSession !== null &&
+        parentSession.revokedAt === null &&
+        parentSession.idleExpiresAt > now &&
+        parentSession.absoluteExpiresAt > now
+      );
+    }
+
+    return false;
   }
 
   async authenticateSessionCookie(

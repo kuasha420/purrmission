@@ -113,9 +113,10 @@ describe('ApprovalEventBroker', () => {
     assert.strictEqual(broker.getSubscriberCount(), 0);
   });
 
-  it('enforces bounded total and per-request subscriber limits (PSL-INV-008)', () => {
+  it('enforces bounded total, per-request, and per-actor subscriber limits (PSL-INV-008)', () => {
     assert.throws(() => new ApprovalEventBroker({ maxTotalSubscribers: 0 }), RangeError);
     assert.throws(() => new ApprovalEventBroker({ maxSubscribersPerRequest: -1 }), RangeError);
+    assert.throws(() => new ApprovalEventBroker({ maxSubscribersPerActor: 0 }), RangeError);
 
     const broker = new ApprovalEventBroker({
       maxTotalSubscribers: 3,
@@ -156,6 +157,43 @@ describe('ApprovalEventBroker', () => {
     u3();
     uAll();
     assert.strictEqual(broker.getSubscriberCount(), 0);
+
+    // Per-actor cap prevents one principal from exhausting the global broker
+    const actorBroker = new ApprovalEventBroker({
+      maxTotalSubscribers: 10,
+      maxSubscribersPerRequest: 10,
+      maxSubscribersPerActor: 2,
+    });
+    const a1 = actorBroker.subscribeRequest('req-a', () => {}, 'actor-1');
+    const a2 = actorBroker.subscribeAll(() => {}, 'actor-1');
+    assert.strictEqual(actorBroker.getActorSubscriberCount('actor-1'), 2);
+
+    assert.throws(
+      () => actorBroker.subscribeRequest('req-b', () => {}, 'actor-1'),
+      (err: unknown) => err instanceof SubscriberLimitError
+    );
+    assert.throws(
+      () => actorBroker.subscribeAll(() => {}, 'actor-1'),
+      (err: unknown) => err instanceof SubscriberLimitError
+    );
+
+    // A different actor can still subscribe
+    const b1 = actorBroker.subscribeAll(() => {}, 'actor-2');
+    assert.strictEqual(actorBroker.getActorSubscriberCount('actor-2'), 1);
+
+    // Idempotent unsubscribe releases actor-1 capacity
+    a1();
+    a1();
+    assert.strictEqual(actorBroker.getActorSubscriberCount('actor-1'), 1);
+    const a3 = actorBroker.subscribeRequest('req-b', () => {}, 'actor-1');
+    assert.strictEqual(actorBroker.getActorSubscriberCount('actor-1'), 2);
+
+    a2();
+    a3();
+    b1();
+    assert.strictEqual(actorBroker.getActorSubscriberCount('actor-1'), 0);
+    assert.strictEqual(actorBroker.getActorSubscriberCount('actor-2'), 0);
+    assert.strictEqual(actorBroker.getSubscriberCount(), 0);
   });
 
   it('isolates synchronous and asynchronous subscriber errors', async () => {

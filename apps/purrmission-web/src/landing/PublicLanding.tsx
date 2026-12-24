@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { MouseEvent } from 'react';
+import { useLocation } from 'react-router';
+import { buildDiscordLoginUrl, extractReturnToFromLocationState } from '../auth/AuthContext.js';
 import { mountLandingEngine } from './landingEngine.js';
 import type { LandingController, LandingStageRefs } from './landingEngine.js';
 import './landing.css';
@@ -7,6 +9,9 @@ import './landing.css';
 const LAYER_BASE = '/landing/layers';
 
 export function PublicLanding() {
+  const location = useLocation();
+  const loginHref = buildDiscordLoginUrl(extractReturnToFromLocationState(location.state), 'login');
+
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollTrackRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
@@ -447,7 +452,7 @@ export function PublicLanding() {
             <button type="button" className="landing-cta-secondary" onClick={closeSignInDialog}>
               Cancel
             </button>
-            <a className="landing-cta-primary" href="/api/auth/discord/login?returnTo=/approvals">
+            <a className="landing-cta-primary" href={loginHref}>
               Continue to Discord
             </a>
           </div>

@@ -138,12 +138,11 @@ export class ProjectService {
   }
 
   async deleteProject(id: string, principal: Principal): Promise<void> {
-    const environments = await this.projectRepo.listEnvironments(id);
-    const linkedResourceIds = environments.flatMap((env) =>
-      env.resourceId ? [env.resourceId] : []
-    );
-
     await this.runTransaction(async (tx) => {
+      const environments = await this.projectRepo.listEnvironments(id, tx);
+      const linkedResourceIds = environments.flatMap((env) =>
+        env.resourceId ? [env.resourceId] : []
+      );
       await this.projectRepo.deleteProject(id, tx);
       for (const resourceId of linkedResourceIds) {
         if (this.extraRepos?.credentials) {
@@ -184,12 +183,11 @@ export class ProjectService {
   }
 
   async transferProject(id: string, newOwnerId: string, principal: Principal): Promise<Project> {
-    const environments = await this.projectRepo.listEnvironments(id);
-    const linkedResourceIds = environments.flatMap((env) =>
-      env.resourceId ? [env.resourceId] : []
-    );
-
     return this.runTransaction(async (tx) => {
+      const environments = await this.projectRepo.listEnvironments(id, tx);
+      const linkedResourceIds = environments.flatMap((env) =>
+        env.resourceId ? [env.resourceId] : []
+      );
       const transferred = await this.projectRepo.transferProject(id, newOwnerId, tx);
       for (const resourceId of linkedResourceIds) {
         if (this.extraRepos?.guardians) {

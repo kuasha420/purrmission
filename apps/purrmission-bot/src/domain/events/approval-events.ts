@@ -34,10 +34,13 @@ export interface ApprovalEventBrokerOptions {
   maxTotalSubscribers?: number;
   /** Maximum active subscribers watching a single request ID. Default: 100. */
   maxSubscribersPerRequest?: number;
+  /** Maximum active subscribers per actor/principal subjectId. Default: 10. */
+  maxSubscribersPerActor?: number;
 }
 
 export const DEFAULT_MAX_TOTAL_SUBSCRIBERS = 1_000;
 export const DEFAULT_MAX_SUBSCRIBERS_PER_REQUEST = 100;
+export const DEFAULT_MAX_SUBSCRIBERS_PER_ACTOR = 10;
 
 const TERMINAL_APPROVAL_STATUSES: ReadonlySet<ApprovalStatus> = new Set<ApprovalStatus>([
   'APPROVED',
@@ -98,8 +101,10 @@ function normalizeLimit(value: number | undefined, fallback: number, name: strin
 export class ApprovalEventBroker {
   private readonly maxTotalSubscribers: number;
   private readonly maxSubscribersPerRequest: number;
+  private readonly maxSubscribersPerActor: number;
   private readonly requestSubscribers = new Map<string, Set<SubscriptionEntry>>();
   private readonly globalSubscribers = new Set<SubscriptionEntry>();
+  private readonly actorSubscriberCounts = new Map<string, number>();
   private totalSubscribers = 0;
 
   constructor(options: ApprovalEventBrokerOptions = {}) {
@@ -113,18 +118,64 @@ export class ApprovalEventBroker {
       DEFAULT_MAX_SUBSCRIBERS_PER_REQUEST,
       'maxSubscribersPerRequest'
     );
+    this.maxSubscribersPerActor = normalizeLimit(
+      options.maxSubscribersPerActor,
+      DEFAULT_MAX_SUBSCRIBERS_PER_ACTOR,
+      'maxSubscribersPerActor'
+    );
+  }
+
+  private assertActorCapacity(actorKey?: string): void {
+    if (actorKey === undefined) {
+      return;
+    }
+    const current = this.actorSubscriberCounts.get(actorKey) ?? 0;
+    if (current >= this.maxSubscribersPerActor) {
+      throw new SubscriberLimitError(
+        `Per-actor subscriber limit reached (${this.maxSubscribersPerActor}).`
+      );
+    }
+  }
+
+  private incrementActorCount(actorKey?: string): void {
+    if (actorKey === undefined) {
+      return;
+    }
+    const current = this.actorSubscriberCounts.get(actorKey) ?? 0;
+    this.actorSubscriberCounts.set(actorKey, current + 1);
+  }
+
+  private decrementActorCount(actorKey?: string): void {
+    if (actorKey === undefined) {
+      return;
+    }
+    const current = this.actorSubscriberCounts.get(actorKey);
+    if (current === undefined) {
+      return;
+    }
+    if (current <= 1) {
+      this.actorSubscriberCounts.delete(actorKey);
+    } else {
+      this.actorSubscriberCounts.set(actorKey, current - 1);
+    }
   }
 
   /**
    * Subscribe to metadata events for a single approval request ID.
    * Returns an idempotent unsubscribe callback.
    */
-  subscribeRequest(requestId: string, listener: ApprovalEventListener): () => void {
+  subscribeRequest(
+    requestId: string,
+    listener: ApprovalEventListener,
+    actorKey?: string
+  ): () => void {
     if (this.totalSubscribers >= this.maxTotalSubscribers) {
       throw new SubscriberLimitError(
         `Active subscriber limit reached (${this.maxTotalSubscribers}).`
       );
     }
+
+    this.assertActorCapacity(actorKey);
 
     let bucket = this.requestSubscribers.get(requestId);
     if (bucket && bucket.size >= this.maxSubscribersPerRequest) {
@@ -141,6 +192,7 @@ export class ApprovalEventBroker {
     const entry: SubscriptionEntry = { listener };
     bucket.add(entry);
     this.totalSubscribers += 1;
+    this.incrementActorCount(actorKey);
 
     let active = true;
     return () => {
@@ -151,6 +203,7 @@ export class ApprovalEventBroker {
       const currentBucket = this.requestSubscribers.get(requestId);
       if (currentBucket && currentBucket.delete(entry)) {
         this.totalSubscribers = Math.max(0, this.totalSubscribers - 1);
+        this.decrementActorCount(actorKey);
         if (currentBucket.size === 0) {
           this.requestSubscribers.delete(requestId);
         }
@@ -163,16 +216,19 @@ export class ApprovalEventBroker {
    * Subscribers MUST enforce per-event live capability authorization before forwarding.
    * Returns an idempotent unsubscribe callback.
    */
-  subscribeAll(listener: ApprovalEventListener): () => void {
+  subscribeAll(listener: ApprovalEventListener, actorKey?: string): () => void {
     if (this.totalSubscribers >= this.maxTotalSubscribers) {
       throw new SubscriberLimitError(
         `Active subscriber limit reached (${this.maxTotalSubscribers}).`
       );
     }
 
+    this.assertActorCapacity(actorKey);
+
     const entry: SubscriptionEntry = { listener };
     this.globalSubscribers.add(entry);
     this.totalSubscribers += 1;
+    this.incrementActorCount(actorKey);
 
     let active = true;
     return () => {
@@ -182,6 +238,7 @@ export class ApprovalEventBroker {
       active = false;
       if (this.globalSubscribers.delete(entry)) {
         this.totalSubscribers = Math.max(0, this.totalSubscribers - 1);
+        this.decrementActorCount(actorKey);
       }
     };
   }
@@ -236,10 +293,16 @@ export class ApprovalEventBroker {
     return this.requestSubscribers.get(requestId)?.size ?? 0;
   }
 
+  /** Current active subscribers held by a specific actor/principal subjectId. */
+  getActorSubscriberCount(actorKey: string): number {
+    return this.actorSubscriberCounts.get(actorKey) ?? 0;
+  }
+
   /** Remove all active subscribers (useful for shutdown and test isolation). */
   clear(): void {
     this.requestSubscribers.clear();
     this.globalSubscribers.clear();
+    this.actorSubscriberCounts.clear();
     this.totalSubscribers = 0;
   }
 }

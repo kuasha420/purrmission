@@ -156,4 +156,28 @@ describe('AuthService credential lifecycle', () => {
     await services.auth.revokeOwnCredential(webPrincipal, rotated.credential.id);
     assert.equal(await services.auth.validateToken(rotated.plaintext), null);
   });
+
+  test('isCredentialActive verifies existence, non-revocation, and non-expiration read-only', async () => {
+    const repositories = createInMemoryRepositories();
+    const services = createServices({ repositories });
+
+    // Non-existent credential -> false
+    assert.equal(await services.auth.isCredentialActive('missing-cred-id'), false);
+
+    // Active credential -> true
+    const flow = await services.auth.initiateDeviceFlow();
+    await services.auth.approveSession(flow.userCode, 'user-liveness');
+    const exchange = await services.auth.exchangeCodeForToken(flow.deviceCode);
+    assert.ok(exchange);
+    assert.equal(await services.auth.isCredentialActive(exchange.apiToken.id), true);
+
+    // Expired credential -> false
+    assert.ok(exchange.apiToken.expiresAt);
+    const pastExpiry = new Date(exchange.apiToken.expiresAt.getTime() + 1_000);
+    assert.equal(await services.auth.isCredentialActive(exchange.apiToken.id, pastExpiry), false);
+
+    // Revoked credential -> false
+    await repositories.credentials.revoke(exchange.apiToken.id, 'revoked-for-test');
+    assert.equal(await services.auth.isCredentialActive(exchange.apiToken.id), false);
+  });
 });

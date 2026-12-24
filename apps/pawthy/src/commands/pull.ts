@@ -149,6 +149,7 @@ async function waitForApprovalViaSse(params: {
 
     reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8');
+    const MAX_SSE_LINE_BUFFER_CHARS = 64 * 1024;
     let lineBuffer = '';
     let dataLines: string[] = [];
 
@@ -185,8 +186,17 @@ async function waitForApprovalViaSse(params: {
       lineBuffer += decoder.decode(value, { stream: true });
 
       // Split complete lines while preserving a trailing '\r' in case '\r\n' spans chunks.
-      let newlineIdx = lineBuffer.indexOf('\n');
-      while (newlineIdx !== -1) {
+      while (true) {
+        const newlineIdx = lineBuffer.indexOf('\n');
+        if (
+          (newlineIdx === -1 && lineBuffer.length > MAX_SSE_LINE_BUFFER_CHARS) ||
+          newlineIdx > MAX_SSE_LINE_BUFFER_CHARS
+        ) {
+          return { outcome: 'FALLBACK', reason: 'stream_line_too_long' };
+        }
+        if (newlineIdx === -1) {
+          break;
+        }
         let rawLine = lineBuffer.slice(0, newlineIdx);
         lineBuffer = lineBuffer.slice(newlineIdx + 1);
         if (rawLine.endsWith('\r')) {
@@ -196,12 +206,14 @@ async function waitForApprovalViaSse(params: {
         if (terminal !== null) {
           return { outcome: terminal };
         }
-        newlineIdx = lineBuffer.indexOf('\n');
       }
     }
 
     // Flush any final buffered bytes/event on EOF.
     lineBuffer += decoder.decode();
+    if (lineBuffer.length > MAX_SSE_LINE_BUFFER_CHARS) {
+      return { outcome: 'FALLBACK', reason: 'stream_line_too_long' };
+    }
     if (lineBuffer.length > 0) {
       const trailingLine = lineBuffer.endsWith('\r') ? lineBuffer.slice(0, -1) : lineBuffer;
       const terminalFromLine = processLine(trailingLine);

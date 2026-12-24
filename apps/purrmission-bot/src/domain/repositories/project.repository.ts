@@ -34,7 +34,7 @@ export interface ProjectRepository {
     tx?: Prisma.TransactionClient
   ): Promise<Environment>;
   deleteEnvironment(projectId: string, envId: string, tx?: Prisma.TransactionClient): Promise<void>;
-  listEnvironments(projectId: string): Promise<Environment[]>;
+  listEnvironments(projectId: string, tx?: Prisma.TransactionClient): Promise<Environment[]>;
   findEnvironment(projectId: string, slug: string): Promise<Environment | null>;
   getEnvironmentById(projectId: string, envId: string): Promise<Environment | null>;
   findEnvironmentByResourceId(resourceId: string): Promise<Environment | null>;
@@ -246,8 +246,9 @@ export class PrismaProjectRepository implements ProjectRepository {
     });
   }
 
-  async listEnvironments(projectId: string): Promise<Environment[]> {
-    const rows = await this.prisma.environment.findMany({
+  async listEnvironments(projectId: string, tx?: Prisma.TransactionClient): Promise<Environment[]> {
+    const client = tx || this.prisma;
+    const rows = await client.environment.findMany({
       where: { projectId },
       orderBy: { name: 'asc' },
     });

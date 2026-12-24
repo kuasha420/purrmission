@@ -1512,7 +1512,10 @@ export class InMemoryProjectRepository implements ProjectRepository {
     return env;
   }
 
-  async listEnvironments(projectId: string): Promise<Environment[]> {
+  async listEnvironments(
+    projectId: string,
+    _tx?: Prisma.TransactionClient
+  ): Promise<Environment[]> {
     return Array.from(this.environments.values()).filter((e) => e.projectId === projectId);
   }
 
@@ -2154,6 +2157,11 @@ export class InMemoryWebSessionRepository implements WebSessionRepository {
     };
     this.bearers.set(bearer.id, bearer);
     return { ...bearer };
+  }
+
+  async findBearerById(id: string): Promise<WebBearerToken | null> {
+    const found = this.bearers.get(id);
+    return found ? { ...found } : null;
   }
 
   async findBearerBySecretDigest(secretDigest: string): Promise<WebBearerToken | null> {

@@ -645,6 +645,10 @@ describe('Web OAuth & Browser Session Backend (Real SQLite)', () => {
       });
       assert.equal(rotated.callbackRes.statusCode, 302);
       assert.ok(rotated.sessionSecret && rotated.sessionSecret !== initial.sessionSecret);
+      assert.ok(
+        rotated.sessionCookieHeader?.includes('Max-Age=42840'),
+        `Expected remaining Max-Age=42840 after 6 minutes elapsed, got: ${rotated.sessionCookieHeader}`
+      );
 
       // Old session cookie & old child web bearer are revoked immediately
       const oldSessionRes = await server.inject({
@@ -674,6 +678,10 @@ describe('Web OAuth & Browser Session Backend (Real SQLite)', () => {
       assert.notEqual(session2.csrfToken, session1.csrfToken);
       assert.equal(session2.absoluteExpiresAt, session1.absoluteExpiresAt);
       assert.equal(session2.recentAuthValid, true);
+      const rotatedDbRow = await db.prisma.webSession.findUnique({
+        where: { id: session2.sessionId },
+      });
+      assert.equal(rotatedDbRow?.csrfVersion, 2);
 
       const recentOkAgain = await server.inject({
         method: 'POST',
@@ -685,6 +693,77 @@ describe('Web OAuth & Browser Session Backend (Real SQLite)', () => {
         },
       });
       assert.equal(recentOkAgain.statusCode, 200);
+    });
+
+    it('rejects recent-auth callback and never resurrects a concurrently revoked initiating session (TOCTOU)', async () => {
+      const initial = await performLogin(server);
+      assert.ok(initial.sessionSecret);
+      const initialCookie = `${PROD_SESSION_COOKIE_NAME}=${initial.sessionSecret}`;
+
+      const initialSessionInfo = (
+        await server.inject({
+          method: 'GET',
+          url: '/api/auth/session',
+          headers: { cookie: initialCookie },
+        })
+      ).json();
+      const initiatingSessionId = String(initialSessionInfo.sessionId);
+
+      // Start recent-auth OAuth flow while session is active
+      const loginRes = await server.inject({
+        method: 'GET',
+        url: '/api/auth/discord/login?purpose=recent-auth&returnTo=/projects',
+        headers: { cookie: initialCookie },
+      });
+      assert.equal(loginRes.statusCode, 302);
+      const state = new URL(String(loginRes.headers.location)).searchParams.get('state');
+      assert.ok(state);
+      const oauthCookieHeader = findSetCookie(loginRes.headers, PROD_OAUTH_COOKIE_NAME);
+      assert.ok(oauthCookieHeader);
+      const oauthSecret = extractCookieValue(oauthCookieHeader, PROD_OAUTH_COOKIE_NAME);
+
+      const sessionsBefore = await db.prisma.webSession.count();
+
+      // Simulate exact TOCTOU race: initiating session is active when findSessionById returns,
+      // then concurrently revoked before runTransaction executes revokeSessionWithBearers.
+      const originalFindSessionById = db.repositories.webSessions.findSessionById.bind(
+        db.repositories.webSessions
+      );
+      let injectedConcurrentRevoke = false;
+      db.repositories.webSessions.findSessionById = async (id, tx) => {
+        const snapshot = await originalFindSessionById(id, tx);
+        if (!injectedConcurrentRevoke && id === initiatingSessionId && snapshot) {
+          injectedConcurrentRevoke = true;
+          await db.repositories.webSessions.revokeSessionWithBearers(
+            initiatingSessionId,
+            'concurrent-logout',
+            new Date(currentTimeMs)
+          );
+        }
+        return snapshot;
+      };
+
+      try {
+        const callbackRes = await server.inject({
+          method: 'GET',
+          url: `/api/auth/discord/callback?code=oauth-race-code&state=${encodeURIComponent(state)}`,
+          headers: {
+            cookie: `${PROD_OAUTH_COOKIE_NAME}=${oauthSecret}; ${initialCookie}`,
+          },
+        });
+        assert.equal(callbackRes.statusCode, 401);
+        assert.equal(findSetCookie(callbackRes.headers, PROD_SESSION_COOKIE_NAME), undefined);
+      } finally {
+        db.repositories.webSessions.findSessionById = originalFindSessionById;
+      }
+
+      assert.equal(injectedConcurrentRevoke, true);
+      const sessionsAfter = await db.prisma.webSession.count();
+      assert.equal(
+        sessionsAfter,
+        sessionsBefore,
+        'Transaction MUST abort without creating a replacement session when initiating session was concurrently revoked'
+      );
     });
   });
 

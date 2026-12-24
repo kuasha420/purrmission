@@ -48,6 +48,14 @@ export function sanitizeReturnTo(returnTo?: string): string {
   return trimmed;
 }
 
+export function extractReturnToFromLocationState(state: unknown): string | undefined {
+  if (typeof state !== 'object' || state === null) {
+    return undefined;
+  }
+  const candidate = (state as { returnTo?: unknown }).returnTo;
+  return typeof candidate === 'string' ? candidate : undefined;
+}
+
 export function buildDiscordLoginUrl(
   returnTo?: string,
   purpose: 'login' | 'recent-auth' = 'login'

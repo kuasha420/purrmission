@@ -427,7 +427,7 @@ export function registerTotpRoutes(
       const principal = extractPrincipal(req, req.user.id);
 
       await services.resource.unlinkTOTPAccount(id, principal);
-      return rep.status(204).send();
+      return rep.header('Cache-Control', 'no-store').status(204).send();
     }
   );
 

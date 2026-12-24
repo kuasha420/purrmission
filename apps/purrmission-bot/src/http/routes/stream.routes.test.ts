@@ -1,12 +1,20 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
-import Fastify, { type FastifyInstance } from 'fastify';
+import { createHmac } from 'node:crypto';
+import cookie from '@fastify/cookie';
+import fastify, { type FastifyInstance } from 'fastify';
+import {
+  DEV_OAUTH_COOKIE_NAME,
+  DEV_SESSION_COOKIE_NAME,
+  type WebAuthConfig,
+} from '../../config/webAuth.js';
 import { createInMemoryRepositories } from '../../domain/repositories.mock.js';
 import type { Repositories } from '../../domain/repositories.js';
 import { createServices, type Services } from '../../domain/services.js';
 import { computeKeyedDigestRecord } from '../../domain/crypto.js';
 import { createDiscordPrincipal } from '../../domain/principal.js';
 import { ApprovalEventBroker, type ApprovalEvent } from '../../domain/events/approval-events.js';
+import { RateLimiter } from '../../infra/rateLimit.js';
 import { createAuthenticateHook } from '../auth.js';
 import { registerErrorHandler, registerValidatorCompiler } from '../errors.js';
 import { registerRequestRoutes } from './requests.routes.js';
@@ -118,6 +126,7 @@ describe('SSE Stream Routes (/api/requests/:id/stream & /api/approvals/stream)',
   let baseUrl: string;
   let repositories: Repositories;
   let services: Services;
+  let streamLimiter: RateLimiter;
   let resourceAId: string;
   let resourceBId: string;
 
@@ -135,7 +144,7 @@ describe('SSE Stream Routes (/api/requests/:id/stream & /api/approvals/stream)',
 
   async function seedToken(token: string, userId: string, scopes: string[]) {
     const digest = computeKeyedDigestRecord(token, 'PAWTHY_TOKEN');
-    await repositories.credentials.create({
+    return repositories.credentials.create({
       type: 'PAWTHY_TOKEN',
       subjectId: userId,
       name: `SSE token ${userId}`,
@@ -152,23 +161,68 @@ describe('SSE Stream Routes (/api/requests/:id/stream & /api/approvals/stream)',
     });
   }
 
+  function makeTestWebAuthConfig(): WebAuthConfig {
+    const sessionKey = Buffer.from('41'.repeat(32), 'hex');
+    const oauthKey = Buffer.from('42'.repeat(32), 'hex');
+    const csrfKey = Buffer.from('43'.repeat(32), 'hex');
+    return {
+      discordClientId: '123456789012345678',
+      discordClientSecret: 'test-secret',
+      discordOAuthRedirectUri: 'http://localhost:3000/api/auth/discord/callback',
+      webOrigin: 'http://localhost:5173',
+      secureCookies: false,
+      sessionCookieName: DEV_SESSION_COOKIE_NAME,
+      oauthCookieName: DEV_OAUTH_COOKIE_NAME,
+      sessionIdleTtlSeconds: 1800,
+      sessionAbsoluteTtlSeconds: 43200,
+      oauthAttemptTtlSeconds: 600,
+      webBearerMaxTtlSeconds: 300,
+      recentAuthWindowSeconds: 300,
+      sessionDigestKeys: {
+        activeKeyId: 'ws-v1',
+        activeKey: sessionKey,
+        keys: new Map([['ws-v1', sessionKey]]),
+      },
+      oauthAttemptKeys: {
+        activeKeyId: 'wo-v1',
+        activeKey: oauthKey,
+        keys: new Map([['wo-v1', oauthKey]]),
+      },
+      csrfHmacKeys: {
+        activeKeyId: 'wc-v1',
+        activeKey: csrfKey,
+        keys: new Map([['wc-v1', csrfKey]]),
+      },
+    };
+  }
+
   async function createTestServer(opts?: {
     broker?: ApprovalEventBroker;
     keepAliveIntervalMs?: number;
+    rateLimiter?: RateLimiter;
   }): Promise<{ instance: FastifyInstance; url: string }> {
-    const instance = Fastify({ logger: false });
+    const instance = fastify({ logger: false, forceCloseConnections: true });
+    await instance.register(cookie);
     registerValidatorCompiler(instance);
     registerErrorHandler(instance);
     const authenticate = createAuthenticateHook(services);
     registerRequestRoutes(instance, services, authenticate);
-    registerStreamRoutes(instance, services, authenticate, opts);
+    registerStreamRoutes(instance, services, authenticate, {
+      rateLimiter: streamLimiter,
+      ...opts,
+    });
     const address = await instance.listen({ port: 0, host: '127.0.0.1' });
     return { instance, url: address };
   }
 
   beforeEach(async () => {
     repositories = createInMemoryRepositories();
-    services = createServices({ repositories });
+    streamLimiter = new RateLimiter(60_000, 100);
+    services = createServices({
+      repositories,
+      rateLimiter: streamLimiter,
+      webAuthConfig: makeTestWebAuthConfig(),
+    });
 
     await seedToken(ownerToken, ownerId, [
       'resource.view',
@@ -224,6 +278,7 @@ describe('SSE Stream Routes (/api/requests/:id/stream & /api/approvals/stream)',
   });
 
   afterEach(async () => {
+    streamLimiter.stop();
     await server.close();
   });
 
@@ -284,6 +339,14 @@ describe('SSE Stream Routes (/api/requests/:id/stream & /api/approvals/stream)',
     assert.strictEqual(res.headers.get('cache-control'), 'no-store');
     assert.strictEqual(res.headers.get('connection'), 'keep-alive');
     assert.strictEqual(res.headers.get('x-accel-buffering'), 'no');
+    assert.strictEqual(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.strictEqual(res.headers.get('referrer-policy'), 'no-referrer');
+    assert.strictEqual(
+      res.headers.get('content-security-policy'),
+      "default-src 'none'; frame-ancestors 'none'"
+    );
+    const varyHeader = res.headers.get('vary') || '';
+    assert.ok(varyHeader.includes('Cookie') && varyHeader.includes('Authorization'));
 
     const streamPromise = collectSse(res, { abortController: ac, timeoutMs: 3_000 });
 
@@ -357,13 +420,14 @@ describe('SSE Stream Routes (/api/requests/:id/stream & /api/approvals/stream)',
       maxSubscribersPerRequest: 1,
     });
     const boundedServices = createServices({ repositories });
-    const boundedServer = Fastify({ logger: false });
+    const boundedServer = fastify({ logger: false, forceCloseConnections: true });
     registerValidatorCompiler(boundedServer);
     registerErrorHandler(boundedServer);
     const auth = createAuthenticateHook(boundedServices);
     registerStreamRoutes(boundedServer, boundedServices, auth, {
       broker: boundedBroker,
       keepAliveIntervalMs: 5_000,
+      rateLimiter: streamLimiter,
     });
     const boundedUrl = await boundedServer.listen({ port: 0, host: '127.0.0.1' });
 
@@ -391,6 +455,7 @@ describe('SSE Stream Routes (/api/requests/:id/stream & /api/approvals/stream)',
       assert.strictEqual(second.status, 429);
       assert.strictEqual(second.headers.get('cache-control'), 'no-store');
       assert.ok(second.headers.get('retry-after'));
+      await second.text();
 
       // Abort first client and verify cleanup frees capacity
       ac1.abort();
@@ -570,7 +635,7 @@ describe('SSE Stream Routes (/api/requests/:id/stream & /api/approvals/stream)',
   });
 
   it('rejects non-human principals on GET /api/approvals/stream with 403', async () => {
-    const svcServer = Fastify({ logger: false });
+    const svcServer = fastify({ logger: false, forceCloseConnections: true });
     registerValidatorCompiler(svcServer);
     registerErrorHandler(svcServer);
     const serviceAuth = async (req: import('fastify').FastifyRequest) => {
@@ -592,6 +657,230 @@ describe('SSE Stream Routes (/api/requests/:id/stream & /api/approvals/stream)',
       assert.strictEqual(res.headers.get('cache-control'), 'no-store');
     } finally {
       await svcServer.close();
+    }
+  });
+
+  it('immediately terminates SSE stream on next broker event when a PAWTHY_TOKEN is revoked mid-stream', async () => {
+    const revocableToken = 'pawthy-revocable-event-token';
+    const cred = await seedToken(revocableToken, guardianId, [
+      'resource.view',
+      'request.queue.view',
+      'request.decide',
+    ]);
+
+    const slowKeepAlive = await createTestServer({ keepAliveIntervalMs: 60_000 });
+    try {
+      const res = await fetch(`${slowKeepAlive.url}/api/approvals/stream`, {
+        headers: { Authorization: `Bearer ${revocableToken}` },
+      });
+      assert.strictEqual(res.status, 200);
+      await waitForCondition(() => services.approval.events.getSubscriberCount() === 1);
+
+      const streamPromise = collectSse(res, { timeoutMs: 2_000 });
+
+      // Revoke the PAWTHY_TOKEN before the next broker event fires
+      await repositories.credentials.revoke(cred.id, 'compromised');
+
+      const req = await services.approval.createApprovalRequest({
+        resourceId: resourceAId,
+        principal: createDiscordPrincipal(requesterId),
+        action: 'secret.value.read',
+        targetKey: 'API_KEY',
+      });
+      assert.ok(req.success && req.request);
+
+      // Stream must terminate immediately without delivering the post-revocation event
+      const collected = await streamPromise;
+      assert.strictEqual(collected.events.length, 0);
+      await waitForCondition(() => services.approval.events.getSubscriberCount() === 0);
+    } finally {
+      await slowKeepAlive.instance.close();
+    }
+  });
+
+  it('immediately terminates SSE stream on keepalive when a WebSession is revoked mid-stream', async () => {
+    const webConfig = makeTestWebAuthConfig();
+    const sessionSecret = 'live-web-session-secret-for-sse-test';
+    const secretDigest = createHmac('sha256', webConfig.sessionDigestKeys.activeKey)
+      .update(`session:${sessionSecret}`)
+      .digest('hex');
+    const now = new Date();
+    const session = await repositories.webSessions.createSession({
+      discordUserId: guardianId,
+      discordUsername: 'guardian',
+      discordGlobalName: 'Guardian',
+      discordAvatar: null,
+      secretDigest,
+      digestKeyId: webConfig.sessionDigestKeys.activeKeyId,
+      csrfVersion: 1,
+      createdAt: now,
+      lastSeenAt: now,
+      idleExpiresAt: new Date(now.getTime() + 1_800_000),
+      absoluteExpiresAt: new Date(now.getTime() + 43_200_000),
+      recentAuthAt: now,
+      deviceLabel: 'test-browser',
+      lastUsedIp: '127.0.0.1',
+    });
+
+    const res = await fetch(`${baseUrl}/api/approvals/stream`, {
+      headers: {
+        Cookie: `${DEV_SESSION_COOKIE_NAME}=${sessionSecret}`,
+      },
+    });
+    assert.strictEqual(res.status, 200);
+    await waitForCondition(() => services.approval.events.getSubscriberCount() === 1);
+
+    const streamPromise = collectSse(res, { timeoutMs: 2_000 });
+
+    // Revoke the WebSession; the 40ms keepalive timer must detect revocation and close the stream
+    await repositories.webSessions.revokeSessionWithBearers(session.id, 'logout', new Date());
+
+    const collected = await streamPromise;
+    assert.ok(collected.comments.includes('connected'));
+    assert.strictEqual(collected.events.length, 0);
+    await waitForCondition(() => services.approval.events.getSubscriberCount() === 0);
+  });
+
+  it('immediately terminates single-request SSE stream when a WebSession is revoked before next broker event', async () => {
+    const webConfig = makeTestWebAuthConfig();
+    const sessionSecret = 'single-req-web-session-secret';
+    const secretDigest = createHmac('sha256', webConfig.sessionDigestKeys.activeKey)
+      .update(`session:${sessionSecret}`)
+      .digest('hex');
+    const now = new Date();
+    const session = await repositories.webSessions.createSession({
+      discordUserId: requesterId,
+      discordUsername: 'requester',
+      discordGlobalName: 'Requester',
+      discordAvatar: null,
+      secretDigest,
+      digestKeyId: webConfig.sessionDigestKeys.activeKeyId,
+      csrfVersion: 1,
+      createdAt: now,
+      lastSeenAt: now,
+      idleExpiresAt: new Date(now.getTime() + 1_800_000),
+      absoluteExpiresAt: new Date(now.getTime() + 43_200_000),
+      recentAuthAt: now,
+      deviceLabel: 'test-browser',
+      lastUsedIp: '127.0.0.1',
+    });
+
+    const created = await services.approval.createApprovalRequest({
+      resourceId: resourceAId,
+      principal: createDiscordPrincipal(requesterId),
+      action: 'secret.value.read',
+      targetKey: 'API_KEY',
+    });
+    assert.ok(created.success && created.request);
+
+    const slowKeepAlive = await createTestServer({ keepAliveIntervalMs: 60_000 });
+    try {
+      const res = await fetch(`${slowKeepAlive.url}/api/requests/${created.request.id}/stream`, {
+        headers: {
+          Cookie: `${DEV_SESSION_COOKIE_NAME}=${sessionSecret}`,
+        },
+      });
+      assert.strictEqual(res.status, 200);
+      await waitForCondition(() => services.approval.events.getSubscriberCount() === 1);
+
+      const streamPromise = collectSse(res, { timeoutMs: 2_000 });
+      // Allow initial snapshot to flush
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      // Revoke WebSession, then approve request -> must NOT deliver APPROVED event and must close
+      await repositories.webSessions.revokeSessionWithBearers(session.id, 'logout', new Date());
+      await services.approval.recordDecision(
+        created.request.id,
+        'APPROVE',
+        createDiscordPrincipal(guardianId)
+      );
+
+      const collected = await streamPromise;
+      assert.strictEqual(collected.events.length, 1);
+      assert.strictEqual(collected.events[0].eventType, 'REQUEST_SNAPSHOT');
+      await waitForCondition(() => services.approval.events.getSubscriberCount() === 0);
+    } finally {
+      await slowKeepAlive.instance.close();
+    }
+  });
+
+  it('enforces per-actor SSE subscriber cap and SSE open rate limit with 429 and Retry-After', async () => {
+    const perActorBroker = new ApprovalEventBroker({
+      maxTotalSubscribers: 10,
+      maxSubscribersPerRequest: 10,
+      maxSubscribersPerActor: 1,
+    });
+    const perActorLimiter = new RateLimiter(60_000, 100);
+    const capped = await createTestServer({
+      broker: perActorBroker,
+      keepAliveIntervalMs: 60_000,
+      rateLimiter: perActorLimiter,
+    });
+
+    try {
+      const ac1 = new AbortController();
+      const first = await fetch(`${capped.url}/api/approvals/stream`, {
+        headers: { Authorization: `Bearer ${guardianToken}` },
+        signal: ac1.signal,
+      });
+      assert.strictEqual(first.status, 200);
+      await waitForCondition(() => perActorBroker.getActorSubscriberCount(guardianId) === 1);
+
+      // Same actor opening a second stream hits per-actor limit -> 429
+      const secondSameActor = await fetch(`${capped.url}/api/approvals/stream`, {
+        headers: { Authorization: `Bearer ${guardianToken}` },
+      });
+      assert.strictEqual(secondSameActor.status, 429);
+      assert.strictEqual(secondSameActor.headers.get('cache-control'), 'no-store');
+      assert.ok(secondSameActor.headers.get('retry-after'));
+      await secondSameActor.text();
+
+      // Different actor is unaffected -> 200
+      const acOther = new AbortController();
+      const otherActor = await fetch(`${capped.url}/api/approvals/stream`, {
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        signal: acOther.signal,
+      });
+      assert.strictEqual(otherActor.status, 200);
+
+      ac1.abort();
+      acOther.abort();
+      await first.body?.cancel().catch(() => {});
+      await otherActor.body?.cancel().catch(() => {});
+      await waitForCondition(() => perActorBroker.getSubscriberCount() === 0);
+    } finally {
+      perActorLimiter.stop();
+      await capped.instance.close();
+    }
+
+    // SSE open rate limiter check (`sse:open:<actor>`)
+    const strictOpenLimiter = new RateLimiter(60_000, 2);
+    const rateLimited = await createTestServer({
+      keepAliveIntervalMs: 60_000,
+      rateLimiter: strictOpenLimiter,
+    });
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        const ac = new AbortController();
+        const res = await fetch(`${rateLimited.url}/api/approvals/stream`, {
+          headers: { Authorization: `Bearer ${requesterToken}` },
+          signal: ac.signal,
+        });
+        assert.strictEqual(res.status, 200);
+        ac.abort();
+        await res.body?.cancel().catch(() => {});
+      }
+
+      const third = await fetch(`${rateLimited.url}/api/approvals/stream`, {
+        headers: { Authorization: `Bearer ${requesterToken}` },
+      });
+      assert.strictEqual(third.status, 429);
+      assert.strictEqual(third.headers.get('cache-control'), 'no-store');
+      assert.ok(third.headers.get('retry-after'));
+      await third.text();
+    } finally {
+      strictOpenLimiter.stop();
+      await rateLimited.instance.close();
     }
   });
 });

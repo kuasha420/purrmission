@@ -126,10 +126,17 @@ export function registerWebAuthRoutes(
           typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
       });
 
+      const remainingSeconds = Math.max(
+        1,
+        Math.floor(
+          (result.session.absoluteExpiresAt.getTime() - result.session.createdAt.getTime()) / 1000
+        )
+      );
+
       rep.setCookie(
         config.sessionCookieName,
         result.sessionSecret,
-        hostOnlyCookieOptions(config, config.sessionAbsoluteTtlSeconds)
+        hostOnlyCookieOptions(config, remainingSeconds)
       );
 
       return rep.redirect(result.redirectUrl, 302);

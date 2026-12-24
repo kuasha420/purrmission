@@ -37,6 +37,9 @@ export function limiterCategory(key: RateLimitKey): string {
   if (key.startsWith('req:2fa:')) {
     return 'get-2fa';
   }
+  if (key.startsWith('sse:open:')) {
+    return 'sse-open';
+  }
   const firstColon = key.indexOf(':');
   if (firstColon > 0) {
     const prefix = key.slice(0, firstColon);

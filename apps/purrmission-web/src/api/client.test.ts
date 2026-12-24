@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ApiError, createApiClient, isApiError } from './client.js';
+import { ApiError, createApiClient, isApiError, normalizeWebSessionResponse } from './client.js';
 
 function jsonResponse(
   body: unknown,
@@ -251,5 +251,91 @@ describe('ApiClient zero-trust CSRF and 401 cache purge', () => {
       format: 'ndjson',
     });
     assert.equal(ndjson, '{"id":"evt-1"}\n{"id":"evt-2"}\n');
+  });
+
+  it('enforces LRU capacity eviction and TTL expiration on #queryCache', () => {
+    let nowMs = 1_000;
+    const client = createApiClient({
+      maxQueryCacheEntries: 2,
+      queryCacheTtlMs: 500,
+      now: () => nowMs,
+    });
+
+    client.setCachedQuery('k1', 'v1');
+    client.setCachedQuery('k2', 'v2');
+    // Touch k1 so k2 becomes least-recently-used
+    assert.equal(client.getCachedQuery('k1'), 'v1');
+
+    // Adding k3 evicts k2, preserving k1
+    client.setCachedQuery('k3', 'v3');
+    assert.equal(client.getCachedQuery('k2'), undefined);
+    assert.equal(client.getCachedQuery('k1'), 'v1');
+    assert.equal(client.getCachedQuery('k3'), 'v3');
+
+    // Advance past TTL -> entries expire
+    nowMs += 500;
+    assert.equal(client.getCachedQuery('k1'), undefined);
+    assert.equal(client.getCachedQuery('k3'), undefined);
+  });
+
+  it('enforces bounded LRU capacity, mandatory auto-expiry timer, and clearCaches() on #secretCache', async () => {
+    const client = createApiClient({
+      maxSecretCacheEntries: 2,
+      secretCacheTtlMs: 35,
+    });
+
+    client.setEphemeralSecret('s1', 'val-1');
+    client.setEphemeralSecret('s2', 'val-2');
+    // Touch s1 so s2 is evicted when s3 is added
+    assert.equal(client.getEphemeralSecret('s1'), 'val-1');
+    client.setEphemeralSecret('s3', 'val-3');
+    assert.equal(client.getEphemeralSecret('s2'), undefined);
+    assert.equal(client.getEphemeralSecret('s1'), 'val-1');
+    assert.equal(client.getEphemeralSecret('s3'), 'val-3');
+
+    // Auto-expiry timer deletes secrets automatically without manual polling
+    await new Promise((resolve) => setTimeout(resolve, 55));
+    assert.equal(client.getEphemeralSecret('s1'), undefined);
+    assert.equal(client.getEphemeralSecret('s3'), undefined);
+
+    // clearCaches() cancels pending timers and wipes both query and secret caches
+    client.setCachedQuery('q1', { ok: true });
+    client.setEphemeralSecret('s4', 'val-4', 30_000);
+    client.clearCaches();
+    assert.equal(client.getCachedQuery('q1'), undefined);
+    assert.equal(client.getEphemeralSecret('s4'), undefined);
+  });
+
+  it('builds safe Discord CDN avatarUrl from user.avatar hash and rejects unsafe values', () => {
+    const safeSession = normalizeWebSessionResponse({
+      authenticated: true,
+      sessionId: 'sess-avatar',
+      csrfToken: 'csrf-123',
+      user: {
+        id: '123456789012345678',
+        username: 'alice',
+        globalName: 'Alice',
+        avatar: 'a_0123456789abcdef',
+      },
+    });
+    assert.ok(safeSession);
+    assert.equal(
+      safeSession.user.avatarUrl,
+      'https://cdn.discordapp.com/avatars/123456789012345678/a_0123456789abcdef.png'
+    );
+
+    const unsafeSession = normalizeWebSessionResponse({
+      authenticated: true,
+      sessionId: 'sess-bad-avatar',
+      csrfToken: 'csrf-123',
+      user: {
+        id: '123456789012345678',
+        username: 'mallory',
+        globalName: null,
+        avatar: '../../evil?x=1',
+      },
+    });
+    assert.ok(unsafeSession);
+    assert.equal(unsafeSession.user.avatarUrl, null);
   });
 });

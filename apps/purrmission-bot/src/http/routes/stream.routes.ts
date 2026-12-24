@@ -14,6 +14,7 @@ import {
 import type { ApprovalRequest, ApprovalStatus, Principal } from '../../domain/models.js';
 import { isHumanPrincipalType } from '../../domain/principal.js';
 import type { Services } from '../../domain/services.js';
+import { rateLimiter as defaultRateLimiter, type RateLimiter } from '../../infra/rateLimit.js';
 import { logger } from '../../logging/logger.js';
 import { extractPrincipal, type AuthenticateHook } from '../auth.js';
 
@@ -25,6 +26,8 @@ export interface StreamRouteOptions {
   broker?: ApprovalEventBroker;
   /** Override keepalive comment interval in ms (default: 15000ms). */
   keepAliveIntervalMs?: number;
+  /** Override SSE open rate limiter (defaults to global `rateLimiter`). */
+  rateLimiter?: RateLimiter;
 }
 
 const RequestStreamParamsSchema = z
@@ -61,17 +64,59 @@ function writeSseHeaders(reply: FastifyReply): void {
   const headers: OutgoingHttpHeaders = {};
   for (const [key, value] of Object.entries(existingHeaders)) {
     if (value !== undefined) {
-      headers[key] = Array.isArray(value) ? [...value] : value;
+      headers[key.toLowerCase()] = Array.isArray(value) ? [...value] : value;
     }
   }
   headers['content-type'] = 'text/event-stream; charset=utf-8';
   headers['cache-control'] = 'no-store';
   headers['connection'] = 'keep-alive';
   headers['x-accel-buffering'] = 'no';
+  headers['x-content-type-options'] = 'nosniff';
+  headers['referrer-policy'] = 'no-referrer';
+  headers['content-security-policy'] = "default-src 'none'; frame-ancestors 'none'";
+
+  const existingVary = reply.getHeader('vary');
+  const varyTokens = new Set<string>();
+  if (typeof existingVary === 'string') {
+    for (const token of existingVary.split(',')) {
+      const trimmed = token.trim();
+      if (trimmed) varyTokens.add(trimmed);
+    }
+  } else if (Array.isArray(existingVary)) {
+    for (const item of existingVary) {
+      for (const token of String(item).split(',')) {
+        const trimmed = token.trim();
+        if (trimmed) varyTokens.add(trimmed);
+      }
+    }
+  }
+  varyTokens.add('Cookie');
+  varyTokens.add('Authorization');
+  headers['vary'] = Array.from(varyTokens).join(', ');
+
+  if (process.env.NODE_ENV === 'production') {
+    headers['strict-transport-security'] = 'max-age=31536000; includeSubDomains';
+  }
 
   reply.hijack();
   reply.raw.writeHead(200, headers);
   reply.raw.flushHeaders?.();
+}
+
+async function isPrincipalStillActive(services: Services, principal: Principal): Promise<boolean> {
+  if (principal.type === 'WEB_SESSION' || principal.type === 'WEB_BEARER') {
+    return services.webAuth.isPrincipalActive(principal);
+  }
+  if (principal.type === 'PAWTHY_TOKEN' || principal.type === 'RESOURCE_API_KEY') {
+    return services.auth.isCredentialActive(principal.id);
+  }
+  if (principal.type === 'SERVICE') {
+    if (principal.credentialTarget !== undefined) {
+      return services.auth.isCredentialActive(principal.id);
+    }
+    return !principal.expiresAt || principal.expiresAt > new Date();
+  }
+  return true;
 }
 
 async function canViewApprovalEvent(
@@ -102,6 +147,7 @@ export function registerStreamRoutes(
   options: StreamRouteOptions = {}
 ): void {
   const broker = options.broker ?? services.approval.events;
+  const limiter = options.rateLimiter ?? defaultRateLimiter;
   const keepAliveIntervalMs =
     options.keepAliveIntervalMs !== undefined &&
     Number.isFinite(options.keepAliveIntervalMs) &&
@@ -132,6 +178,17 @@ export function registerStreamRoutes(
     async (request, reply) => {
       const { id } = request.params;
       const principal = extractPrincipal(request, request.user.id);
+
+      if (!limiter.check(`sse:open:${principal.subjectId}`)) {
+        return reply
+          .header('Cache-Control', 'no-store')
+          .header('Retry-After', '5')
+          .status(429)
+          .send({
+            error: 'slow_down',
+            message: 'Too many SSE stream connections opened. Please retry shortly.',
+          });
+      }
 
       let approvalRequest;
       try {
@@ -219,6 +276,11 @@ export function registerStreamRoutes(
             if (closed) {
               return;
             }
+            const active = await isPrincipalStillActive(services, principal);
+            if (!active || closed) {
+              cleanup();
+              return;
+            }
             const allowed = await canViewApprovalEvent(
               services,
               principal,
@@ -246,7 +308,11 @@ export function registerStreamRoutes(
       };
 
       try {
-        unsubscribe = broker.subscribeRequest(approvalRequest.id, onBrokerEvent);
+        unsubscribe = broker.subscribeRequest(
+          approvalRequest.id,
+          onBrokerEvent,
+          principal.subjectId
+        );
       } catch (err: unknown) {
         if (err instanceof SubscriberLimitError) {
           return reply
@@ -275,6 +341,11 @@ export function registerStreamRoutes(
           if (closed) {
             return;
           }
+          const active = await isPrincipalStillActive(services, principal);
+          if (!active || closed) {
+            cleanup();
+            return;
+          }
           const latest =
             (await services.approval.getApprovalRequest(approvalRequest.id)) ?? approvalRequest;
           if (closed) {
@@ -297,7 +368,24 @@ export function registerStreamRoutes(
         });
 
       keepAliveTimer = setInterval(() => {
-        safeWrite(': keepalive\n\n');
+        if (closed) {
+          return;
+        }
+        deliveryChain = deliveryChain
+          .then(async () => {
+            if (closed) {
+              return;
+            }
+            const active = await isPrincipalStillActive(services, principal);
+            if (!active || closed) {
+              cleanup();
+              return;
+            }
+            safeWrite(': keepalive\n\n');
+          })
+          .catch(() => {
+            cleanup();
+          });
       }, keepAliveIntervalMs);
       keepAliveTimer.unref?.();
 
@@ -307,6 +395,11 @@ export function registerStreamRoutes(
           deliveryChain = deliveryChain
             .then(async () => {
               if (closed) {
+                return;
+              }
+              const active = await isPrincipalStillActive(services, principal);
+              if (!active || closed) {
+                cleanup();
                 return;
               }
               const allowed = await canViewApprovalEvent(
@@ -400,6 +493,17 @@ export function registerStreamRoutes(
         });
       }
 
+      if (!limiter.check(`sse:open:${principal.subjectId}`)) {
+        return reply
+          .header('Cache-Control', 'no-store')
+          .header('Retry-After', '5')
+          .status(429)
+          .send({
+            error: 'slow_down',
+            message: 'Too many SSE stream connections opened. Please retry shortly.',
+          });
+      }
+
       let closed = false;
       let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
       let unsubscribe: (() => void) | null = null;
@@ -447,6 +551,11 @@ export function registerStreamRoutes(
             if (closed) {
               return;
             }
+            const active = await isPrincipalStillActive(services, principal);
+            if (!active || closed) {
+              cleanup();
+              return;
+            }
             // Live capability check on every event so revoked Guardians stop receiving events immediately.
             const allowed = await canViewApprovalEvent(
               services,
@@ -468,7 +577,7 @@ export function registerStreamRoutes(
       };
 
       try {
-        unsubscribe = broker.subscribeAll(onBrokerEvent);
+        unsubscribe = broker.subscribeAll(onBrokerEvent, principal.subjectId);
       } catch (err: unknown) {
         if (err instanceof SubscriberLimitError) {
           return reply
@@ -494,7 +603,24 @@ export function registerStreamRoutes(
       }
 
       keepAliveTimer = setInterval(() => {
-        safeWrite(': keepalive\n\n');
+        if (closed) {
+          return;
+        }
+        deliveryChain = deliveryChain
+          .then(async () => {
+            if (closed) {
+              return;
+            }
+            const active = await isPrincipalStillActive(services, principal);
+            if (!active || closed) {
+              cleanup();
+              return;
+            }
+            safeWrite(': keepalive\n\n');
+          })
+          .catch(() => {
+            cleanup();
+          });
       }, keepAliveIntervalMs);
       keepAliveTimer.unref?.();
     }
