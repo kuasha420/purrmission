@@ -1,0 +1,560 @@
+@layer components {
+  .view {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+  }
+
+  .header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding-block-end: var(--space-5);
+    border-block-end: 1px solid var(--color-border);
+  }
+
+  .headerCopy {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .breadcrumb {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--color-ink-muted);
+  }
+
+  .breadcrumbLink {
+    color: var(--color-ink-muted);
+    transition-property: color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .breadcrumbLink:hover {
+    color: var(--color-ink);
+  }
+
+  .breadcrumbSep {
+    color: var(--color-border-strong);
+    user-select: none;
+  }
+
+  .heading {
+    font-size: var(--text-page-title);
+    font-weight: 600;
+    line-height: var(--leading-tight);
+    letter-spacing: var(--tracking-display);
+    color: var(--color-ink);
+  }
+
+  .heading:focus {
+    outline: none;
+  }
+
+  .summary {
+    color: var(--color-ink-muted);
+    font-size: var(--text-body);
+    max-inline-size: 65ch;
+  }
+
+  .headerActions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  /* Connected sub-navigation & segmented tabs (non-button-wall control) */
+  .subNav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    border-block-end: 1px solid var(--color-border);
+  }
+
+  .subNavLink {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 2.5rem;
+    padding-inline: var(--space-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--color-ink-muted);
+    border-block-end: 2px solid transparent;
+    margin-block-end: -1px;
+    transition-property: color, border-color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .subNavLink:hover {
+    color: var(--color-ink);
+  }
+
+  .subNavLink[aria-current='page'] {
+    color: var(--color-ink);
+    border-block-end-color: var(--color-accent);
+  }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+  }
+
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    background-color: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    padding: var(--space-1);
+  }
+
+  .segmentTab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-block-size: 2.125rem;
+    padding-inline: var(--space-3);
+    border-radius: var(--radius-sm);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--color-ink-muted);
+    transition-property: background-color, color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .segmentTab:hover {
+    color: var(--color-ink);
+  }
+
+  .segmentTab[aria-selected='true'] {
+    background-color: var(--color-surface-interactive);
+    color: var(--color-ink);
+  }
+
+  .toolbarMeta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    font-size: var(--text-sm);
+    color: var(--color-ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Surfaces (flat, single-level, never nested card-in-card) */
+  .section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .surface {
+    background-color: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    padding: var(--space-6);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+  }
+
+  .sectionHeader {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .sectionTitle {
+    font-size: var(--text-heading);
+    font-weight: 600;
+    color: var(--color-ink);
+  }
+
+  .sectionDescription {
+    font-size: var(--text-sm);
+    color: var(--color-ink-muted);
+    max-inline-size: 65ch;
+  }
+
+  .dividerBlock {
+    padding-block-start: var(--space-5);
+    border-block-start: 1px solid var(--color-border);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  /* Metadata Definition List */
+  .metaGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    gap: var(--space-4);
+  }
+
+  .metaItem {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .metaLabel {
+    font-size: var(--text-sm);
+    color: var(--color-ink-muted);
+  }
+
+  .metaValue {
+    font-size: var(--text-body);
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Semantic Status Text (plain typography inside tables/banners, zero decorative chips) */
+  .statusApproved {
+    color: var(--color-approved);
+    font-weight: 600;
+  }
+
+  .statusDenied {
+    color: var(--color-denied);
+    font-weight: 600;
+  }
+
+  .statusPending {
+    color: var(--color-accent);
+    font-weight: 600;
+  }
+
+  .statusMuted {
+    color: var(--color-ink-muted);
+    font-weight: 500;
+  }
+
+  /* Banners & Notices */
+  .notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-5);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border);
+    background-color: var(--color-surface);
+    font-size: var(--text-sm);
+  }
+
+  .noticeAccent {
+    border-color: var(--color-accent);
+    background-color: var(--color-accent-subtle);
+  }
+
+  .noticeApproved {
+    border-color: var(--color-approved);
+    background-color: var(--color-approved-subtle);
+  }
+
+  .noticeDenied {
+    border-color: var(--color-denied);
+    background-color: var(--color-denied-subtle);
+  }
+
+  .noticeBody {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    max-inline-size: 65ch;
+  }
+
+  .noticeTitle {
+    font-weight: 600;
+    color: var(--color-ink);
+  }
+
+  .noticeText {
+    color: var(--color-ink-muted);
+  }
+
+  /* Forms */
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    max-inline-size: 38rem;
+  }
+
+  .formRow {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    gap: var(--space-4);
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .label {
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+
+  .fieldHint {
+    font-size: var(--text-table);
+    color: var(--color-ink-muted);
+  }
+
+  .input,
+  .select,
+  .textarea {
+    inline-size: 100%;
+    min-block-size: 2.5rem;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border-strong);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-size: var(--text-body);
+    transition-property: border-color, background-color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .textarea {
+    min-block-size: 5.5rem;
+    resize: vertical;
+  }
+
+  .input:focus,
+  .select:focus,
+  .textarea:focus {
+    border-color: var(--color-accent);
+  }
+
+  .inputCompact {
+    min-block-size: 2.125rem;
+    padding: var(--space-1) var(--space-3);
+    font-size: var(--text-sm);
+  }
+
+  .checkboxGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    gap: var(--space-2);
+  }
+
+  .checkboxOption {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--color-ink);
+    cursor: pointer;
+  }
+
+  /* Buttons */
+  .buttonRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .buttonPrimary,
+  .buttonSecondary,
+  .buttonDestructive,
+  .buttonApprove,
+  .buttonQuiet {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    min-block-size: 2.375rem;
+    padding-inline: var(--space-4);
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    transition-property: background-color, border-color, color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .buttonCompact {
+    min-block-size: 2rem;
+    padding-inline: var(--space-3);
+    font-size: var(--text-table);
+  }
+
+  .buttonPrimary {
+    background-color: var(--color-accent);
+    color: var(--color-accent-ink);
+    font-weight: 600;
+  }
+
+  .buttonPrimary:hover:not(:disabled) {
+    background-color: var(--color-accent-hover);
+  }
+
+  .buttonSecondary {
+    background-color: var(--color-surface-interactive);
+    border: 1px solid var(--color-border-strong);
+    color: var(--color-ink);
+  }
+
+  .buttonSecondary:hover:not(:disabled) {
+    background-color: var(--color-surface-hover);
+  }
+
+  .buttonApprove {
+    background-color: var(--color-approved-subtle);
+    border: 1px solid var(--color-approved);
+    color: var(--color-approved);
+    font-weight: 600;
+  }
+
+  .buttonApprove:hover:not(:disabled) {
+    background-color: var(--color-approved);
+    color: #0d1014;
+  }
+
+  .buttonDestructive {
+    background-color: var(--color-denied-subtle);
+    border: 1px solid var(--color-denied);
+    color: var(--color-denied);
+    font-weight: 600;
+  }
+
+  .buttonDestructive:hover:not(:disabled) {
+    background-color: var(--color-denied);
+    color: #f8fafc;
+  }
+
+  .buttonQuiet {
+    color: var(--color-ink-muted);
+    padding-inline: var(--space-2);
+  }
+
+  .buttonQuiet:hover:not(:disabled) {
+    background-color: var(--color-surface-interactive);
+    color: var(--color-ink);
+  }
+
+  /* Table links & action cells */
+  .rowLink {
+    color: var(--color-ink);
+    font-weight: 600;
+    transition-property: color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .rowLink:hover {
+    color: var(--color-accent);
+  }
+
+  .cellStack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .cellSubtle {
+    font-size: var(--text-table);
+    color: var(--color-ink-muted);
+  }
+
+  .inlineReason {
+    font-size: var(--text-table);
+    color: var(--color-ink-muted);
+    max-inline-size: 32ch;
+  }
+
+  /* Ephemeral secret reveal panel */
+  .secretRevealBox {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border-strong);
+    background-color: var(--color-canvas);
+  }
+
+  .secretValueLine {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .secretValueCode {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--color-ink);
+    word-break: break-all;
+    user-select: all;
+  }
+
+  .secretTimer {
+    font-size: var(--text-table);
+    color: var(--color-accent);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .clipboardWarning {
+    font-size: var(--text-table);
+    color: var(--color-ink-muted);
+  }
+
+  .loadingState {
+    padding: var(--space-6) 0;
+    color: var(--color-ink-muted);
+    font-size: var(--text-body);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .breadcrumbLink,
+    .subNavLink,
+    .segmentTab,
+    .input,
+    .select,
+    .textarea,
+    .buttonPrimary,
+    .buttonSecondary,
+    .buttonDestructive,
+    .buttonApprove,
+    .buttonQuiet,
+    .rowLink {
+      transition-duration: 0ms;
+    }
+  }
+}
