@@ -451,7 +451,7 @@ export type AuditEventFamily =
   | 'AUDIT_ACCESS'
   | 'LEGACY';
 
-export type AuditSurface = 'DISCORD' | 'HTTP' | 'PAWTHY' | 'DOMAIN' | 'WORKER' | 'SYSTEM';
+export type AuditSurface = 'DISCORD' | 'HTTP' | 'PAWTHY' | 'WEB' | 'DOMAIN' | 'WORKER' | 'SYSTEM';
 export type AuditOutcomeCode = 'SUCCESS' | 'DENIED' | 'FAILURE' | 'QUEUED' | 'NOOP';
 export type AuditRetentionClass = 'SECURITY' | 'OPERATIONAL' | 'PRIVACY';
 export type AuditTargetType =
@@ -690,6 +690,10 @@ export interface Principal {
   expiresAt?: Date | null;
   createdAt?: Date;
   lastUsedAt?: Date | null;
+  /** Timestamp of the most recent OAuth ceremony for this web session or child bearer. */
+  recentAuthAt?: Date;
+  /** Parent web session ID when authenticated via a short-lived WEB_BEARER token. */
+  parentSessionId?: string;
   /** Exact object boundary carried by a scoped service credential. */
   credentialTarget?: CredentialTarget;
 }
@@ -779,7 +783,9 @@ export type Capability =
   | 'callback.destination.manage'
   | 'callback.destination.verify'
   | 'callback.destination.view'
-  // Current CLI credential lifecycle capabilities
+  // Current CLI & Web session/credential lifecycle capabilities
+  | 'session.view-own'
+  | 'session.revoke-own'
   | 'token.manage-own';
 
 export interface CapabilityContext {
@@ -827,7 +833,9 @@ export type ReasonCode =
   | 'GRANT_SCOPE_MISMATCH'
   | 'GRANT_INVALID'
   | 'SERVICE'
-  | 'INSUFFICIENT_SCOPES';
+  | 'INSUFFICIENT_SCOPES'
+  | 'AMBIGUOUS_AUTHENTICATION'
+  | 'RECENT_AUTH_REQUIRED';
 
 export type AuthoritySource =
   | 'AUTHENTICATED_SUBJECT'
@@ -906,3 +914,93 @@ export interface CallbackDestinationMetadataProjection {
   createdAt: Date;
   updatedAt: Date;
 }
+
+// ----------------------------------------------------
+// Web OAuth & Browser Sessions (OAUTH_SESSION)
+// ----------------------------------------------------
+
+export type WebOAuthPurpose = 'login' | 'recent-auth';
+
+export interface WebOAuthAttempt {
+  id: string;
+  stateDigest: string;
+  attemptCookieDigest: string;
+  digestKeyId: string;
+  purpose: WebOAuthPurpose;
+  initiatingSessionId: string | null;
+  initiatingUserId: string | null;
+  returnTo: string;
+  createdAt: Date;
+  expiresAt: Date;
+  consumedAt: Date | null;
+}
+
+export type CreateWebOAuthAttemptInput = Omit<
+  WebOAuthAttempt,
+  'id' | 'createdAt' | 'consumedAt'
+> & {
+  id?: string;
+  createdAt?: Date;
+};
+
+export interface WebSession {
+  id: string;
+  discordUserId: string;
+  discordUsername: string | null;
+  discordGlobalName: string | null;
+  discordAvatar: string | null;
+  secretDigest: string;
+  digestKeyId: string;
+  csrfVersion: number;
+  createdAt: Date;
+  lastSeenAt: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+  recentAuthAt: Date;
+  revokedAt: Date | null;
+  revokedReason: string | null;
+  deviceLabel: string | null;
+  lastUsedIp: string | null;
+}
+
+export type CreateWebSessionInput = Omit<WebSession, 'id' | 'revokedAt' | 'revokedReason'> & {
+  id?: string;
+  revokedAt?: Date | null;
+  revokedReason?: string | null;
+};
+
+export interface WebSessionMetadata {
+  id: string;
+  discordUserId: string;
+  createdAt: Date;
+  lastSeenAt: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+  recentAuthAt: Date;
+  revokedAt: Date | null;
+  revokedReason: string | null;
+  deviceLabel: string | null;
+  current: boolean;
+}
+
+export interface WebBearerToken {
+  id: string;
+  parentSessionId: string;
+  discordUserId: string;
+  secretDigest: string;
+  digestKeyId: string;
+  audience: string;
+  createdAt: Date;
+  expiresAt: Date;
+  lastUsedAt: Date | null;
+  revokedAt: Date | null;
+  revokedReason: string | null;
+}
+
+export type CreateWebBearerTokenInput = Omit<
+  WebBearerToken,
+  'id' | 'createdAt' | 'lastUsedAt' | 'revokedAt' | 'revokedReason'
+> & {
+  id?: string;
+  createdAt?: Date;
+};

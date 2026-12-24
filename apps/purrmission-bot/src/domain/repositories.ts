@@ -40,3 +40,7 @@ export {
   PrismaCallbackDestinationRepository,
   type CallbackDestinationRepository,
 } from './repositories/callback.repository.js';
+export {
+  PrismaWebSessionRepository,
+  type WebSessionRepository,
+} from './repositories/web-session.repository.js';

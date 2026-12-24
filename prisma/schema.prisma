@@ -449,3 +449,69 @@ model CallbackDestination {
   @@index([resourceId, status])
   @@index([projectId, status])
 }
+
+model WebOAuthAttempt {
+  id                  String    @id @default(uuid())
+  stateDigest         String    @unique
+  attemptCookieDigest String    @unique
+  digestKeyId         String
+  purpose             String    @default("login") // "login" | "recent-auth"
+  initiatingSessionId String?
+  initiatingUserId    String?
+  returnTo            String
+  createdAt           DateTime  @default(now())
+  expiresAt           DateTime
+  consumedAt          DateTime?
+
+  @@index([expiresAt])
+  @@index([consumedAt])
+  @@index([initiatingSessionId])
+}
+
+model WebSession {
+  id                String    @id @default(uuid())
+  discordUserId     String
+  discordUsername   String?
+  discordGlobalName String?
+  discordAvatar     String?
+  secretDigest      String    @unique
+  digestKeyId       String
+  csrfVersion       Int       @default(1)
+  createdAt         DateTime  @default(now())
+  lastSeenAt        DateTime  @default(now())
+  idleExpiresAt     DateTime
+  absoluteExpiresAt DateTime
+  recentAuthAt      DateTime
+  revokedAt         DateTime?
+  revokedReason     String?
+  deviceLabel       String?
+  lastUsedIp        String?
+
+  bearerTokens WebBearerToken[]
+
+  @@index([discordUserId])
+  @@index([idleExpiresAt])
+  @@index([absoluteExpiresAt])
+  @@index([revokedAt])
+}
+
+model WebBearerToken {
+  id              String    @id @default(uuid())
+  parentSessionId String
+  discordUserId   String
+  secretDigest    String    @unique
+  digestKeyId     String
+  audience        String    @default("purrmission-web")
+  createdAt       DateTime  @default(now())
+  expiresAt       DateTime
+  lastUsedAt      DateTime?
+  revokedAt       DateTime?
+  revokedReason   String?
+
+  parentSession WebSession @relation(fields: [parentSessionId], references: [id], onDelete: Cascade)
+
+  @@index([parentSessionId])
+  @@index([discordUserId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+}

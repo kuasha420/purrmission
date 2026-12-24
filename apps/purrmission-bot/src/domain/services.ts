@@ -3,6 +3,7 @@
  * service classes, and shared input/dependency types.
  */
 
+import type { WebAuthConfig } from '../config/webAuth.js';
 import type { RateLimiter } from '../infra/rateLimit.js';
 import { AuditService } from './audit.js';
 import { AuthService } from './auth.js';
@@ -15,6 +16,7 @@ import type { Repositories } from './repositories.js';
 import { ApprovalService } from './services/approval.service.js';
 import { CallbackDestinationService } from './services/callback.service.js';
 import { ResourceService } from './services/resource.service.js';
+import { WebAuthService, type DiscordOAuthClient } from './services/web-auth.service.js';
 import type {
   CreateApprovalRequestInput,
   CreateApprovalRequestResult,
@@ -25,8 +27,10 @@ export {
   ApprovalService,
   CallbackDestinationService,
   ResourceService,
+  WebAuthService,
   type CreateApprovalRequestInput,
   type CreateApprovalRequestResult,
+  type DiscordOAuthClient,
   type ServiceDependencies,
 };
 
@@ -38,6 +42,7 @@ export interface Services {
   resource: ResourceService;
   audit: AuditService;
   auth: AuthService;
+  webAuth: WebAuthService;
   project: ProjectService;
   ports: DomainPorts;
   metadata: MetadataQueryService;
@@ -50,6 +55,9 @@ export interface Services {
 export function createServices(baseDeps: {
   repositories: Repositories;
   rateLimiter?: RateLimiter;
+  webAuthConfig?: WebAuthConfig | null;
+  discordOAuthClient?: DiscordOAuthClient;
+  now?: () => Date;
 }): Services {
   const audit = new AuditService(baseDeps);
   const fullDeps: ServiceDependencies = {
@@ -73,6 +81,15 @@ export function createServices(baseDeps: {
     baseDeps.repositories.transaction
   );
 
+  const webAuth = new WebAuthService({
+    repositories: baseDeps.repositories,
+    audit,
+    rateLimiter: baseDeps.rateLimiter,
+    config: baseDeps.webAuthConfig,
+    discordOAuthClient: baseDeps.discordOAuthClient,
+    now: baseDeps.now,
+  });
+
   return {
     approval,
     resource,
@@ -83,6 +100,7 @@ export function createServices(baseDeps: {
       audit,
       baseDeps.repositories.transaction
     ),
+    webAuth,
     project,
     ports: new DomainPortsImpl(
       project,

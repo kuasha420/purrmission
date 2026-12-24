@@ -3,11 +3,12 @@
  *
  * Provides the authenticated HTTP API for external services and Pawthy CLI.
  */
+import cookie from '@fastify/cookie';
 import formBody from '@fastify/formbody';
 import type { Client } from 'discord.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 
-import type { Principal } from '../domain/models.js';
+import type { Principal, WebSession } from '../domain/models.js';
 import type { Services } from '../domain/services.js';
 import {
   correlationStorage,
@@ -25,11 +26,13 @@ import { registerHealthRoutes } from './routes/health.routes.js';
 import { registerProjectRoutes } from './routes/projects.routes.js';
 import { registerRequestRoutes } from './routes/requests.routes.js';
 import { registerTotpRoutes } from './routes/totp.routes.js';
+import { registerWebAuthRoutes } from './routes/web-auth.routes.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
     user: { id: string };
     principal?: Principal;
+    webSession?: WebSession;
     correlationId?: string;
   }
 }
@@ -107,8 +110,43 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     });
   });
 
-  // Register formbody to support application/x-www-form-urlencoded (OAuth2 standard)
+  // Register cookie parser and formbody (application/x-www-form-urlencoded)
+  server.register(cookie);
   server.register(formBody);
+
+  // Baseline security headers & cache-variance controls (KB §7.5)
+  server.addHook('onSend', async (_request, reply, payload) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Referrer-Policy', 'no-referrer');
+    if (!reply.getHeader('content-security-policy')) {
+      reply.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+    }
+
+    const existingVary = reply.getHeader('vary');
+    const varyTokens = new Set<string>();
+    if (typeof existingVary === 'string') {
+      for (const token of existingVary.split(',')) {
+        const trimmed = token.trim();
+        if (trimmed) varyTokens.add(trimmed);
+      }
+    } else if (Array.isArray(existingVary)) {
+      for (const item of existingVary) {
+        for (const token of String(item).split(',')) {
+          const trimmed = token.trim();
+          if (trimmed) varyTokens.add(trimmed);
+        }
+      }
+    }
+    varyTokens.add('Cookie');
+    varyTokens.add('Authorization');
+    reply.header('Vary', Array.from(varyTokens).join(', '));
+
+    if (process.env.NODE_ENV === 'production') {
+      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
+    return payload;
+  });
 
   registerValidatorCompiler(server);
   registerErrorHandler(server);
@@ -119,6 +157,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
   registerHealthRoutes(server, discordClient);
   registerRequestRoutes(server, services, authenticate);
   registerAuthRoutes(server, services, authenticate);
+  registerWebAuthRoutes(server, services, authenticate);
   registerCredentialRoutes(server, services, authenticate);
   registerProjectRoutes(server, services, authenticate);
   registerFieldRoutes(server, services, authenticate, requireResourceCapability);

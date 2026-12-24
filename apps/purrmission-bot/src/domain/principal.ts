@@ -81,6 +81,71 @@ export function createServicePrincipal(serviceName: string, correlationId?: stri
 }
 
 /**
+ * Constructs a principal for an authenticated browser web session.
+ */
+export function createWebSessionPrincipal(
+  session: {
+    id: string;
+    discordUserId: string;
+    createdAt: Date;
+    lastSeenAt: Date;
+    idleExpiresAt: Date;
+    absoluteExpiresAt: Date;
+    recentAuthAt: Date;
+  },
+  correlationId?: string
+): Principal {
+  const effectiveExpiry =
+    session.idleExpiresAt.getTime() < session.absoluteExpiresAt.getTime()
+      ? session.idleExpiresAt
+      : session.absoluteExpiresAt;
+  return {
+    type: 'WEB_SESSION',
+    id: session.id,
+    subjectId: session.discordUserId,
+    authKind: 'WEB_SESSION',
+    actorDiscordId: session.discordUserId,
+    createdAt: session.createdAt,
+    lastUsedAt: session.lastSeenAt,
+    expiresAt: effectiveExpiry,
+    recentAuthAt: session.recentAuthAt,
+    correlationId,
+  };
+}
+
+/**
+ * Constructs a principal for an authenticated short-lived web bearer token.
+ */
+export function createWebBearerPrincipal(
+  bearer: {
+    id: string;
+    parentSessionId: string;
+    discordUserId: string;
+    audience: string;
+    createdAt: Date;
+    expiresAt: Date;
+    lastUsedAt: Date | null;
+  },
+  parentRecentAuthAt: Date,
+  correlationId?: string
+): Principal {
+  return {
+    type: 'WEB_BEARER',
+    id: bearer.id,
+    subjectId: bearer.discordUserId,
+    authKind: 'WEB_BEARER',
+    actorDiscordId: bearer.discordUserId,
+    audience: bearer.audience,
+    parentSessionId: bearer.parentSessionId,
+    createdAt: bearer.createdAt,
+    lastUsedAt: bearer.lastUsedAt,
+    expiresAt: bearer.expiresAt,
+    recentAuthAt: parentRecentAuthAt,
+    correlationId,
+  };
+}
+
+/**
  * Returns the only identity that may participate in role and ownership authorization.
  */
 export function authorizationSubjectId(principal: Principal): string {

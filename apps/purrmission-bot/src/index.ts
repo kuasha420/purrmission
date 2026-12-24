@@ -17,6 +17,7 @@ import {
   PrismaCredentialRepository,
   PrismaApprovalGrantRepository,
   PrismaCallbackDestinationRepository,
+  PrismaWebSessionRepository,
 } from './domain/repositories.js';
 import { createServices } from './domain/services.js';
 import { OutboxWorker } from './domain/outbox_worker.js';
@@ -28,6 +29,7 @@ import { rateLimiter } from './infra/rateLimit.js';
 import { KeyManager } from './domain/crypto.js';
 import { StatusService } from './domain/status.js';
 import { loadAuditSecurityConfig } from './config/auditSecurity.js';
+import { loadWebAuthConfig } from './config/webAuth.js';
 
 /**
  * Main application bootstrap.
@@ -39,7 +41,12 @@ async function main(): Promise<void> {
     validateEncryptionConfig();
     KeyManager.getActiveKeyId('startup-validation');
     loadAuditSecurityConfig();
-    logger.info('✅ Encryption configuration validated');
+    const webAuthConfig = loadWebAuthConfig();
+    logger.info(
+      webAuthConfig
+        ? '✅ Encryption and web OAuth configuration validated'
+        : '✅ Encryption configuration validated (web OAuth disabled)'
+    );
   } catch (error) {
     logger.error('❌ Critical security failure:', error);
     process.exit(1);
@@ -66,6 +73,7 @@ async function main(): Promise<void> {
     credentials: new PrismaCredentialRepository(prisma),
     approvalGrants: new PrismaApprovalGrantRepository(prisma),
     callbackDestinations: new PrismaCallbackDestinationRepository(prisma),
+    webSessions: new PrismaWebSessionRepository(prisma),
   };
 
   logger.info('Initializing services...');
@@ -112,6 +120,7 @@ async function main(): Promise<void> {
     try {
       const expiredRequestsCount = await services.approval.cleanupExpiredRequests();
       const expiredSessionsCount = await services.auth.cleanupExpiredSessions();
+      const prunedWebAuth = await services.webAuth.cleanupExpired();
       const prunedConsents = await repositories.totp.pruneExpiredConsents();
       const prunedGrants = await repositories.approvalGrants.pruneStaleGrants();
       const prunedOutboxEvents = await repositories.outbox.pruneTerminalEvents();
@@ -119,6 +128,8 @@ async function main(): Promise<void> {
       if (
         expiredRequestsCount > 0 ||
         expiredSessionsCount > 0 ||
+        prunedWebAuth.attempts > 0 ||
+        prunedWebAuth.sessions > 0 ||
         prunedConsents.linkConsents > 0 ||
         prunedConsents.delegationConsents > 0 ||
         prunedGrants > 0 ||
@@ -129,6 +140,8 @@ async function main(): Promise<void> {
         logger.info('Periodic cleanup executed', {
           expiredRequests: expiredRequestsCount,
           expiredSessions: expiredSessionsCount,
+          prunedWebOAuthAttempts: prunedWebAuth.attempts,
+          prunedWebSessions: prunedWebAuth.sessions,
           prunedTotpLinkConsents: prunedConsents.linkConsents,
           prunedTotpDelegationConsents: prunedConsents.delegationConsents,
           prunedApprovalGrants: prunedGrants,

@@ -38,6 +38,12 @@ import type {
   TOTPLinkEnvelope,
   OutboxEvent,
   CreateOutboxEventInput,
+  WebOAuthAttempt,
+  CreateWebOAuthAttemptInput,
+  WebSession,
+  CreateWebSessionInput,
+  WebBearerToken,
+  CreateWebBearerTokenInput,
 } from './models.js';
 import type { Prisma } from '@prisma/client';
 import {
@@ -54,6 +60,7 @@ import {
   ApprovalGrantRepository,
   CallbackDestinationRepository,
   OutboxRepository,
+  WebSessionRepository,
 } from './repositories.js';
 import { containsAuditSubject, type AuditScope } from './audit.js';
 import { DuplicateError } from './errors.js';
@@ -1757,6 +1764,247 @@ export class InMemoryCallbackDestinationRepository implements CallbackDestinatio
   }
 }
 
+export class InMemoryWebSessionRepository implements WebSessionRepository {
+  public attempts: Map<string, WebOAuthAttempt> = new Map();
+  public sessions: Map<string, WebSession> = new Map();
+  public bearers: Map<string, WebBearerToken> = new Map();
+
+  async createAttempt(input: CreateWebOAuthAttemptInput): Promise<WebOAuthAttempt> {
+    for (const existing of this.attempts.values()) {
+      if (
+        existing.stateDigest === input.stateDigest ||
+        existing.attemptCookieDigest === input.attemptCookieDigest
+      ) {
+        throw new DuplicateError('Duplicate OAuth attempt digest');
+      }
+    }
+    const attempt: WebOAuthAttempt = {
+      id: input.id ?? crypto.randomUUID(),
+      stateDigest: input.stateDigest,
+      attemptCookieDigest: input.attemptCookieDigest,
+      digestKeyId: input.digestKeyId,
+      purpose: input.purpose,
+      initiatingSessionId: input.initiatingSessionId,
+      initiatingUserId: input.initiatingUserId,
+      returnTo: input.returnTo,
+      createdAt: input.createdAt ?? new Date(),
+      expiresAt: input.expiresAt,
+      consumedAt: null,
+    };
+    this.attempts.set(attempt.id, attempt);
+    return { ...attempt };
+  }
+
+  async findAttemptByStateDigest(stateDigest: string): Promise<WebOAuthAttempt | null> {
+    for (const attempt of this.attempts.values()) {
+      if (attempt.stateDigest === stateDigest) {
+        return { ...attempt };
+      }
+    }
+    return null;
+  }
+
+  async consumeAttemptAtomically(
+    stateDigest: string,
+    attemptCookieDigest: string,
+    now: Date
+  ): Promise<WebOAuthAttempt | null> {
+    for (const attempt of this.attempts.values()) {
+      if (
+        attempt.stateDigest === stateDigest &&
+        attempt.attemptCookieDigest === attemptCookieDigest &&
+        attempt.consumedAt === null &&
+        attempt.expiresAt > now
+      ) {
+        attempt.consumedAt = now;
+        return { ...attempt };
+      }
+    }
+    return null;
+  }
+
+  async pruneExpiredAttempts(now = new Date()): Promise<number> {
+    let count = 0;
+    for (const [id, attempt] of this.attempts.entries()) {
+      if (attempt.expiresAt <= now || attempt.consumedAt !== null) {
+        this.attempts.delete(id);
+        count++;
+      }
+    }
+    return count;
+  }
+
+  async createSession(input: CreateWebSessionInput): Promise<WebSession> {
+    for (const existing of this.sessions.values()) {
+      if (existing.secretDigest === input.secretDigest) {
+        throw new DuplicateError('Duplicate web session digest');
+      }
+    }
+    const session: WebSession = {
+      id: input.id ?? crypto.randomUUID(),
+      discordUserId: input.discordUserId,
+      discordUsername: input.discordUsername,
+      discordGlobalName: input.discordGlobalName,
+      discordAvatar: input.discordAvatar,
+      secretDigest: input.secretDigest,
+      digestKeyId: input.digestKeyId,
+      csrfVersion: input.csrfVersion,
+      createdAt: input.createdAt,
+      lastSeenAt: input.lastSeenAt,
+      idleExpiresAt: input.idleExpiresAt,
+      absoluteExpiresAt: input.absoluteExpiresAt,
+      recentAuthAt: input.recentAuthAt,
+      revokedAt: input.revokedAt ?? null,
+      revokedReason: input.revokedReason ?? null,
+      deviceLabel: input.deviceLabel,
+      lastUsedIp: input.lastUsedIp,
+    };
+    this.sessions.set(session.id, session);
+    return { ...session };
+  }
+
+  async findSessionById(id: string): Promise<WebSession | null> {
+    const found = this.sessions.get(id);
+    return found ? { ...found } : null;
+  }
+
+  async findSessionBySecretDigest(secretDigest: string): Promise<WebSession | null> {
+    for (const session of this.sessions.values()) {
+      if (session.secretDigest === secretDigest) {
+        return { ...session };
+      }
+    }
+    return null;
+  }
+
+  async listSessionsByUserId(discordUserId: string): Promise<WebSession[]> {
+    return Array.from(this.sessions.values())
+      .filter((s) => s.discordUserId === discordUserId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((s) => ({ ...s }));
+  }
+
+  async touchSession(
+    id: string,
+    lastSeenAt: Date,
+    idleExpiresAt: Date,
+    lastUsedIp?: string | null
+  ): Promise<void> {
+    const session = this.sessions.get(id);
+    if (session && !session.revokedAt) {
+      session.lastSeenAt = lastSeenAt;
+      session.idleExpiresAt = idleExpiresAt;
+      if (lastUsedIp !== undefined) {
+        session.lastUsedIp = lastUsedIp;
+      }
+    }
+  }
+
+  async updateSessionDigest(id: string, secretDigest: string, digestKeyId: string): Promise<void> {
+    const session = this.sessions.get(id);
+    if (session) {
+      session.secretDigest = secretDigest;
+      session.digestKeyId = digestKeyId;
+    }
+  }
+
+  async revokeSessionWithBearers(
+    sessionId: string,
+    reason: string,
+    now: Date
+  ): Promise<{ sessionRevoked: boolean; revokedBearerCount: number }> {
+    const session = this.sessions.get(sessionId);
+    let sessionRevoked = false;
+    if (session && !session.revokedAt) {
+      session.revokedAt = now;
+      session.revokedReason = reason;
+      sessionRevoked = true;
+    }
+    let revokedBearerCount = 0;
+    for (const bearer of this.bearers.values()) {
+      if (bearer.parentSessionId === sessionId && !bearer.revokedAt) {
+        bearer.revokedAt = now;
+        bearer.revokedReason = `parent-session:${reason}`;
+        revokedBearerCount++;
+      }
+    }
+    return { sessionRevoked, revokedBearerCount };
+  }
+
+  async pruneExpiredSessions(now = new Date()): Promise<number> {
+    let count = 0;
+    for (const [id, session] of this.sessions.entries()) {
+      if (session.absoluteExpiresAt <= now) {
+        this.sessions.delete(id);
+        for (const [bearerId, bearer] of this.bearers.entries()) {
+          if (bearer.parentSessionId === id) {
+            this.bearers.delete(bearerId);
+          }
+        }
+        count++;
+      }
+    }
+    return count;
+  }
+
+  async createBearerToken(input: CreateWebBearerTokenInput): Promise<WebBearerToken> {
+    for (const existing of this.bearers.values()) {
+      if (existing.secretDigest === input.secretDigest) {
+        throw new DuplicateError('Duplicate web bearer digest');
+      }
+    }
+    const bearer: WebBearerToken = {
+      id: input.id ?? crypto.randomUUID(),
+      parentSessionId: input.parentSessionId,
+      discordUserId: input.discordUserId,
+      secretDigest: input.secretDigest,
+      digestKeyId: input.digestKeyId,
+      audience: input.audience,
+      createdAt: input.createdAt ?? new Date(),
+      expiresAt: input.expiresAt,
+      lastUsedAt: null,
+      revokedAt: null,
+      revokedReason: null,
+    };
+    this.bearers.set(bearer.id, bearer);
+    return { ...bearer };
+  }
+
+  async findBearerBySecretDigest(secretDigest: string): Promise<WebBearerToken | null> {
+    for (const bearer of this.bearers.values()) {
+      if (bearer.secretDigest === secretDigest) {
+        return { ...bearer };
+      }
+    }
+    return null;
+  }
+
+  async updateBearerLastUsed(id: string, lastUsedAt: Date): Promise<void> {
+    const bearer = this.bearers.get(id);
+    if (bearer && !bearer.revokedAt) {
+      bearer.lastUsedAt = lastUsedAt;
+    }
+  }
+
+  async updateBearerDigest(id: string, secretDigest: string, digestKeyId: string): Promise<void> {
+    const bearer = this.bearers.get(id);
+    if (bearer) {
+      bearer.secretDigest = secretDigest;
+      bearer.digestKeyId = digestKeyId;
+    }
+  }
+
+  async revokeBearerToken(id: string, reason: string, now: Date): Promise<boolean> {
+    const bearer = this.bearers.get(id);
+    if (bearer && !bearer.revokedAt) {
+      bearer.revokedAt = now;
+      bearer.revokedReason = reason;
+      return true;
+    }
+    return false;
+  }
+}
+
 /**
  * Create in-memory repositories for tests.
  */
@@ -1773,6 +2021,7 @@ export function createInMemoryRepositories(): Repositories {
   const credentials = new InMemoryCredentialRepository();
   const approvalGrants = new InMemoryApprovalGrantRepository();
   const callbackDestinations = new InMemoryCallbackDestinationRepository();
+  const webSessions = new InMemoryWebSessionRepository();
 
   return {
     transaction: async (callback) => {
@@ -1802,5 +2051,6 @@ export function createInMemoryRepositories(): Repositories {
     credentials,
     approvalGrants,
     callbackDestinations,
+    webSessions,
   };
 }
