@@ -4,22 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
-    <script>
-      (function () {
-        try {
-          var stored = localStorage.getItem('purrmission-theme');
-          var theme =
-            stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'dark';
-          document.documentElement.dataset.theme = theme;
-          var meta = document.querySelector('meta[name="color-scheme"]');
-          if (meta) {
-            meta.setAttribute('content', theme === 'system' ? 'light dark' : theme);
-          }
-        } catch (_) {
-          document.documentElement.dataset.theme = 'dark';
-        }
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <title>Purrmission</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />

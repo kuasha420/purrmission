@@ -3,7 +3,11 @@ import { z } from 'zod';
 
 import type { AuditReadRequest, AuditScope } from '../../domain/audit.js';
 import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors.js';
-import type { AuditLog, Principal } from '../../domain/models.js';
+import type {
+  CapabilityDecisionDTO,
+  ExactCapabilitySummaryDTO,
+} from '../../domain/metadata_queries.js';
+import type { AuditLog, EvaluationResult, Principal } from '../../domain/models.js';
 import type { Services } from '../../domain/services.js';
 import { extractPrincipal, type AuthenticateHook } from '../auth.js';
 
@@ -247,6 +251,27 @@ async function readViaAuditService(
   }
 }
 
+function toAuditCapabilityDecision(result: EvaluationResult): CapabilityDecisionDTO {
+  return {
+    capability: result.capability,
+    allowed: result.allowed,
+    decisionCode: result.decisionCode,
+    reasonCode: result.reasonCode,
+    authoritySources: [...result.authoritySources],
+    safeExplanation: result.safeExplanation,
+  };
+}
+
+function buildAuditCapabilities(
+  scope: { type: 'PROJECT' | 'RESOURCE' | 'SUBJECT'; id: string },
+  decisions: readonly EvaluationResult[]
+): ExactCapabilitySummaryDTO {
+  return {
+    target: { type: scope.type, id: scope.id },
+    decisions: decisions.map(toAuditCapabilityDecision),
+  };
+}
+
 async function queryProjectAudit(
   services: Services,
   principal: Principal,
@@ -256,6 +281,7 @@ async function queryProjectAudit(
   scope: AuditScope;
   projection: AuditReadRequest['projection'];
   canExport: boolean;
+  capabilities: ExactCapabilitySummaryDTO;
   items: RedactedAuditEventDTO[];
   nextCursor: string | null;
 }> {
@@ -317,10 +343,12 @@ async function queryProjectAudit(
   }
 
   const paged = filterAndPageAuditEvents(events, filters);
+  const scope = { type: 'PROJECT', id: projectId } as const;
   return {
-    scope: { type: 'PROJECT', id: projectId },
+    scope,
     projection,
     canExport: exportDecision.allowed,
+    capabilities: buildAuditCapabilities(scope, [fullDecision, opDecision, exportDecision]),
     items: paged.items,
     nextCursor: paged.nextCursor,
   };
@@ -335,6 +363,7 @@ async function queryResourceAudit(
   scope: AuditScope;
   projection: AuditReadRequest['projection'];
   canExport: boolean;
+  capabilities: ExactCapabilitySummaryDTO;
   items: RedactedAuditEventDTO[];
   nextCursor: string | null;
 }> {
@@ -384,10 +413,12 @@ async function queryResourceAudit(
   }
 
   const paged = filterAndPageAuditEvents(events, filters);
+  const scope = { type: 'RESOURCE', id: resourceId } as const;
   return {
-    scope: { type: 'RESOURCE', id: resourceId },
+    scope,
     projection,
     canExport: exportDecision.allowed,
+    capabilities: buildAuditCapabilities(scope, [fullDecision, queueDecision, exportDecision]),
     items: paged.items,
     nextCursor: paged.nextCursor,
   };
@@ -449,11 +480,14 @@ export function registerAuditRoutes(
       }
 
       // Default scope === 'own'
-      const [events, exportDecision] = await Promise.all([
+      const [events, ownReadDecision, exportDecision] = await Promise.all([
         readViaAuditService(services, principal, {
           scope: { type: 'SUBJECT', id: principal.subjectId },
           projection: 'OWN',
           export: false,
+        }),
+        services.resource.evaluateCapability(principal, 'audit.own.read', {
+          subjectId: principal.subjectId,
         }),
         services.resource.evaluateCapability(principal, 'audit.export', {
           subjectId: principal.subjectId,
@@ -461,10 +495,12 @@ export function registerAuditRoutes(
       ]);
 
       const paged = filterAndPageAuditEvents(events, filters);
+      const ownScope = { type: 'SUBJECT', id: principal.subjectId } as const;
       return rep.header('Cache-Control', 'private, no-store').send({
-        scope: { type: 'SUBJECT', id: principal.subjectId },
+        scope: ownScope,
         projection: 'OWN',
         canExport: exportDecision.allowed,
+        capabilities: buildAuditCapabilities(ownScope, [ownReadDecision, exportDecision]),
         items: paged.items,
         nextCursor: paged.nextCursor,
       });

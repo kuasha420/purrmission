@@ -154,6 +154,14 @@ describe('Audit Explorer & Scoped Export Routes (real SQLite)', () => {
     const ownerBody = ownerRes.json();
     assert.equal(ownerBody.projection, 'FULL');
     assert.equal(ownerBody.canExport, true);
+    assert.deepEqual(ownerBody.capabilities?.target, { type: 'PROJECT', id: projectId });
+    assert.equal(
+      ownerBody.capabilities?.decisions?.some(
+        (d: { capability: string; allowed: boolean }) =>
+          d.capability === 'audit.export' && d.allowed === true
+      ),
+      true
+    );
     assert.ok(ownerBody.items.some((e: { eventType: string }) => e.eventType === 'SECRET_REVEAL'));
     // Must not expose internal HMAC signatures or secret values
     for (const item of ownerBody.items) {

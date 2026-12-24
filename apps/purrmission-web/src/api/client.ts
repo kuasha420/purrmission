@@ -383,7 +383,7 @@ export class ApiClient {
       return undefined as T;
     }
 
-    const data = (await this.#safeParseJson(response)) as T;
+    const data = (await this.#safeParseBody(response)) as T;
     if (method === 'GET' && options.cacheKey) {
       this.#queryCache.set(options.cacheKey, data);
     }
@@ -445,8 +445,20 @@ export class ApiClient {
     }
   }
 
+  async #safeParseBody(response: Response): Promise<unknown> {
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    if (contentType.includes('application/x-ndjson') || contentType.startsWith('text/')) {
+      try {
+        return await response.text();
+      } catch {
+        return undefined;
+      }
+    }
+    return this.#safeParseJson(response);
+  }
+
   async #safeParseJson(response: Response): Promise<unknown> {
-    const contentType = response.headers.get('content-type') ?? '';
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
     if (!contentType.includes('application/json')) {
       return undefined;
     }
@@ -459,6 +471,15 @@ export class ApiClient {
 
   async #buildApiError(response: Response): Promise<ApiError> {
     const parsed = await this.#safeParseJson(response);
+    let details: Record<string, unknown> | undefined;
+    if (isRecord(parsed)) {
+      if (isRecord(parsed.details)) {
+        details = { ...parsed.details };
+      }
+      if (typeof parsed.approvalAvailable === 'boolean') {
+        details = { ...(details ?? {}), approvalAvailable: parsed.approvalAvailable };
+      }
+    }
     const payload: ApiErrorPayload | null = isRecord(parsed)
       ? {
           error: readString(parsed, 'error'),
@@ -467,7 +488,7 @@ export class ApiClient {
           retryAfterSeconds:
             typeof parsed.retryAfterSeconds === 'number' ? parsed.retryAfterSeconds : undefined,
           correlationId: readString(parsed, 'correlationId') ?? readString(parsed, 'requestId'),
-          details: isRecord(parsed.details) ? parsed.details : undefined,
+          details,
         }
       : null;
 

@@ -212,4 +212,44 @@ describe('ApiClient zero-trust CSRF and 401 cache purge', () => {
     assert.equal(client.getCachedQuery('approvals'), undefined);
     assert.equal(client.getEphemeralSecret('totp:1'), undefined);
   });
+
+  it('preserves top-level approvalAvailable on 403 errors and parses NDJSON export text', async () => {
+    const client = createApiClient({
+      fetchImpl: async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/secrets/reveal')) {
+          return jsonResponse(
+            {
+              error: 'INSUFFICIENT_PERMISSIONS',
+              approvalAvailable: true,
+              message: 'Direct secret read denied.',
+            },
+            { status: 403 }
+          );
+        }
+        return new Response('{"id":"evt-1"}\n{"id":"evt-2"}\n', {
+          status: 200,
+          headers: { 'content-type': 'application/x-ndjson; charset=utf-8' },
+        });
+      },
+    });
+    client.setCsrfToken('csrf-test-token');
+
+    await assert.rejects(
+      () => client.post('/api/projects/p1/environments/e1/secrets/reveal', { keys: ['DB_URL'] }),
+      (error: unknown) => {
+        assert.ok(isApiError(error));
+        assert.equal(error.status, 403);
+        assert.equal(error.details?.approvalAvailable, true);
+        return true;
+      }
+    );
+
+    const ndjson = await client.post<string>('/api/audit/export', {
+      scopeType: 'PROJECT',
+      scopeId: 'p1',
+      format: 'ndjson',
+    });
+    assert.equal(ndjson, '{"id":"evt-1"}\n{"id":"evt-2"}\n');
+  });
 });

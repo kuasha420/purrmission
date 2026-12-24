@@ -240,7 +240,7 @@ export function ApprovalsPage() {
             }
             if (control.disabled) {
               return (
-                <div className={styles.cellStack}>
+                <div className={styles.cellStackEnd}>
                   <div className={styles.buttonRow}>
                     <button
                       type="button"

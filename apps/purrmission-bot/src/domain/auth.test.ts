@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createInMemoryRepositories } from './repositories.mock.js';
 import { createServices } from './services.js';
 import { AccessDeniedError, ForbiddenError, InvalidGrantError, PAWTHY_SCOPES } from './auth.js';
+import { createWebSessionPrincipal } from './principal.js';
 
 describe('AuthService credential lifecycle', () => {
   test('creates an unpredictable, bounded device flow', async () => {
@@ -123,5 +124,36 @@ describe('AuthService credential lifecycle', () => {
         ForbiddenError
       );
     }
+  });
+
+  test('allows authenticated WEB_SESSION principals to list, rotate, and revoke their own Pawthy CLI tokens', async () => {
+    const repositories = createInMemoryRepositories();
+    const services = createServices({ repositories });
+    const flow = await services.auth.initiateDeviceFlow();
+    await services.auth.approveSession(flow.userCode, '100000000000000009');
+    const exchange = await services.auth.exchangeCodeForToken(flow.deviceCode);
+    assert.ok(exchange);
+
+    const now = new Date();
+    const webPrincipal = createWebSessionPrincipal({
+      id: 'web-sess-1',
+      discordUserId: '100000000000000009',
+      createdAt: now,
+      lastSeenAt: now,
+      idleExpiresAt: new Date(now.getTime() + 3_600_000),
+      absoluteExpiresAt: new Date(now.getTime() + 86_400_000),
+      recentAuthAt: now,
+    });
+
+    const inventory = await services.auth.listOwnCredentials(webPrincipal);
+    assert.equal(inventory.length, 1);
+    assert.equal(inventory[0].id, exchange.apiToken.id);
+
+    const rotated = await services.auth.rotateOwnCredential(webPrincipal, exchange.apiToken.id);
+    assert.match(rotated.plaintext, /^paw_/);
+    assert.equal(await services.auth.validateToken(exchange.token), null);
+
+    await services.auth.revokeOwnCredential(webPrincipal, rotated.credential.id);
+    assert.equal(await services.auth.validateToken(rotated.plaintext), null);
   });
 });

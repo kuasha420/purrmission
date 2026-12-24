@@ -710,6 +710,37 @@ export function createResourceTotpDelegationConsent(
 // Audit Explorer API
 // -----------------------------------------------------------------------------
 
+function synthesizeAuditExportCapability(
+  raw: Record<string, unknown>
+): ExactCapabilitySummaryDTO | null {
+  if (typeof raw.canExport !== 'boolean' || !isRecord(raw.scope)) {
+    return null;
+  }
+  const scopeType = raw.scope.type;
+  const scopeId = asNonEmptyString(raw.scope.id);
+  if (
+    !scopeId ||
+    (scopeType !== 'PROJECT' && scopeType !== 'RESOURCE' && scopeType !== 'SUBJECT')
+  ) {
+    return null;
+  }
+  return {
+    target: { type: scopeType, id: scopeId },
+    decisions: [
+      {
+        capability: 'audit.export',
+        allowed: raw.canExport,
+        decisionCode: raw.canExport ? 'ALLOW' : 'DENY',
+        reasonCode: raw.canExport ? 'OWNER' : 'NO_ROLE',
+        authoritySources: raw.canExport ? ['AUTHENTICATED_SUBJECT'] : [],
+        safeExplanation: raw.canExport
+          ? 'Authorized to export audit events for this scope.'
+          : 'Audit export is not authorized for this scope.',
+      },
+    ],
+  };
+}
+
 function normalizeAuditPage(raw: unknown): AuditPageDTO {
   if (Array.isArray(raw)) {
     return {
@@ -719,11 +750,13 @@ function normalizeAuditPage(raw: unknown): AuditPageDTO {
     };
   }
   if (isRecord(raw) && Array.isArray(raw.items)) {
+    const capabilities =
+      asExactCapabilitySummary(raw.capabilities) ?? synthesizeAuditExportCapability(raw);
     return {
       items: raw.items as AuditEventDTO[],
       nextCursor: asNullableString(raw.nextCursor),
       projection: asNonEmptyString(raw.projection) ?? undefined,
-      capabilities: asExactCapabilitySummary(raw.capabilities) ?? null,
+      capabilities,
     };
   }
   return { items: [], nextCursor: null, capabilities: null };

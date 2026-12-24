@@ -95,8 +95,14 @@
     border-block-end: 0;
   }
 
+  .table thead th.alignEnd,
+  .table tbody td.alignEnd,
   .alignEnd {
     text-align: end;
+  }
+
+  .table tbody td.alignEnd > div {
+    justify-content: flex-end;
   }
 
   .monoCell {

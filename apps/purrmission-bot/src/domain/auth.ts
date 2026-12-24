@@ -6,7 +6,7 @@ import { computeAllKeyedDigestCandidates, computeKeyedDigestRecord, KeyManager }
 import { rateLimiter } from '../infra/rateLimit.js';
 import { AuditService } from './audit.js';
 import { correlationStorage } from '../logging/correlationContext.js';
-import { validatePrincipal } from './principal.js';
+import { isHumanPrincipalType, validatePrincipal } from './principal.js';
 import { ForbiddenError } from './errors.js';
 import type { Prisma } from '@prisma/client';
 
@@ -486,12 +486,19 @@ export class AuthService {
 
   private assertCanManageOwnCredentials(principal: Principal): void {
     const validation = validatePrincipal(principal);
-    if (!validation.valid || principal.type !== 'PAWTHY_TOKEN') {
+    if (!validation.valid || !isHumanPrincipalType(principal.type)) {
       throw new ForbiddenError(
-        validation.safeExplanation ?? 'Only Pawthy tokens may manage their own credentials.'
+        validation.safeExplanation ??
+          'Only authenticated human users may manage their own Pawthy CLI credentials.'
       );
     }
-    if (!principal.scopes?.includes('token.manage-own')) {
+    if (principal.type === 'PAWTHY_TOKEN') {
+      if (!principal.scopes?.includes('token.manage-own')) {
+        throw new ForbiddenError(
+          'Credential lacks the required token.manage-own capability scope.'
+        );
+      }
+    } else if (principal.scopes && !principal.scopes.includes('token.manage-own')) {
       throw new ForbiddenError('Credential lacks the required token.manage-own capability scope.');
     }
   }

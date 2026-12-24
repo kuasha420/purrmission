@@ -486,6 +486,13 @@
     gap: var(--space-1);
   }
 
+  .cellStackEnd {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--space-1);
+  }
+
   .cellSubtle {
     font-size: var(--text-table);
     color: var(--color-ink-muted);

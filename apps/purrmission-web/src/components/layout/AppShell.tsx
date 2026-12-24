@@ -298,6 +298,12 @@ export function AppShell() {
         </nav>
 
         <div className={styles.drawerFooter}>
+          <div className={styles.drawerAccountMeta}>
+            <div className={styles.accountName}>{displayName}</div>
+            {session?.discordUserId ? (
+              <div className={styles.accountId}>{session.discordUserId}</div>
+            ) : null}
+          </div>
           <Link
             to="/account/sessions"
             className={styles.drawerLink}
@@ -314,6 +320,16 @@ export function AppShell() {
           >
             CLI tokens
           </Link>
+          <button
+            type="button"
+            className={`${styles.accountItem} ${styles.accountItemDanger}`}
+            onClick={() => {
+              closeDrawer();
+              void logout();
+            }}
+          >
+            Sign out
+          </button>
         </div>
       </dialog>
 
