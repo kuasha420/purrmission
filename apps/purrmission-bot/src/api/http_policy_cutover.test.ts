@@ -697,6 +697,87 @@ describe('HTTP Policy Cutover & Contract Conformance', () => {
         headers: { Authorization: `Bearer ${guardianToken}` },
       });
       assert.strictEqual(cancelAfterApprove.statusCode, 409);
+
+      // Outsider 404 vs visible Guardian 403 across ALL resource credential management routes
+      const credBody = { name: 'probe-key' };
+      const svcCredBody = {
+        serviceName: 'probe-svc',
+        name: 'probe-svc-key',
+        scopes: ['resource.view'],
+      };
+      const fakeCredId = '00000000-0000-4000-8000-000000000077';
+      const credRoutes: Array<{ method: 'POST' | 'DELETE'; url: string; payload?: object }> = [
+        { method: 'POST', url: `/api/resources/${resourceId}/credentials`, payload: credBody },
+        {
+          method: 'POST',
+          url: `/api/resources/${resourceId}/service-credentials`,
+          payload: svcCredBody,
+        },
+        { method: 'POST', url: `/api/resources/${resourceId}/credentials/${fakeCredId}/rotate` },
+        { method: 'DELETE', url: `/api/resources/${resourceId}/credentials/${fakeCredId}` },
+      ];
+      for (const route of credRoutes) {
+        const outRes = await server.inject({
+          method: route.method,
+          url: route.url,
+          headers: { Authorization: `Bearer ${outsiderToken}` },
+          payload: route.payload,
+        });
+        assert.strictEqual(outRes.statusCode, 404, `Outsider ${route.method} ${route.url}`);
+        const guardRes = await server.inject({
+          method: route.method,
+          url: route.url,
+          headers: { Authorization: `Bearer ${guardianToken}` },
+          payload: route.payload,
+        });
+        assert.strictEqual(guardRes.statusCode, 403, `Guardian ${route.method} ${route.url}`);
+      }
+
+      // Outsider dummy grantId & fake envId existence-oracle checks on revealSecrets / setSecrets / revealTOTPCode
+      const dummyGrantId = '00000000-0000-4000-8000-000000000088';
+      const fakeEnvId = '00000000-0000-4000-8000-000000000089';
+      const fakeProjectId = '00000000-0000-4000-8000-000000000090';
+
+      const revealDummyGrant = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${projectId}/environments/${envId}/secrets/reveal`,
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+        payload: { keys: ['P14_KEY'], grantId: dummyGrantId },
+      });
+      assert.strictEqual(revealDummyGrant.statusCode, 404);
+      assert.strictEqual(revealDummyGrant.json().message, 'Project not found');
+
+      const revealFakeEnv = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${projectId}/environments/${fakeEnvId}/secrets/reveal`,
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+        payload: { keys: ['P14_KEY'] },
+      });
+      const revealFakeProject = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${fakeProjectId}/environments/${fakeEnvId}/secrets/reveal`,
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+        payload: { keys: ['P14_KEY'] },
+      });
+      assert.strictEqual(revealFakeEnv.statusCode, 404);
+      assert.strictEqual(revealFakeEnv.json().message, revealFakeProject.json().message);
+
+      const putFakeEnv = await server.inject({
+        method: 'PUT',
+        url: `/api/projects/${projectId}/environments/${fakeEnvId}/secrets`,
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+        payload: { secrets: { K: 'v' } },
+      });
+      assert.strictEqual(putFakeEnv.statusCode, 404);
+      assert.strictEqual(putFakeEnv.json().message, 'Project not found');
+
+      const totpDummyGrant = await server.inject({
+        method: 'POST',
+        url: `/api/resources/${resourceId}/2fa/code`,
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+        payload: { grantId: dummyGrantId },
+      });
+      assert.strictEqual(totpDummyGrant.statusCode, 404);
     });
   });
 

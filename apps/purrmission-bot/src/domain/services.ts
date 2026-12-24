@@ -1994,6 +1994,12 @@ export class ResourceService {
     });
     const hasOwnerAccess = decision.allowed && decision.decisionCode === 'ALLOW';
     if (!hasOwnerAccess) {
+      const viewDecision = await this.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError('Only the Resource Owner can mint API keys.');
     }
 
@@ -2081,6 +2087,12 @@ export class ResourceService {
       resourceId,
     });
     if (!decision.allowed || decision.decisionCode !== 'ALLOW') {
+      const viewDecision = await this.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError('Only the Resource Owner can mint service credentials.');
     }
     if (!(await this.deps.repositories.resources.findById(resourceId))) {
@@ -2144,6 +2156,12 @@ export class ResourceService {
       resourceId,
     });
     if (!decision.allowed || decision.decisionCode !== 'ALLOW') {
+      const viewDecision = await this.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError('Only the Resource Owner can rotate API keys.');
     }
     return this.runTransaction(async (tx) => {
@@ -2225,6 +2243,12 @@ export class ResourceService {
     });
     const hasOwnerAccess = decision.allowed && decision.decisionCode === 'ALLOW';
     if (!hasOwnerAccess) {
+      const viewDecision = await this.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError('Only the Resource Owner can revoke credentials.');
     }
 
@@ -2407,38 +2431,31 @@ export class ResourceService {
     const actorPrincipal = principal;
     const actorId = actorPrincipal.subjectId;
 
-    // Evaluate authorization/visibility BEFORE checking resource existence or link state
-    const initialDecision = await this.evaluateCapability(actorPrincipal, 'totp.link.manage', {
+    // Look up metadata internally (never leaked to unauthorized callers) so TOTP custody owners
+    // without Resource Owner / resource.view roles can exercise self-unlink per KB §6.7.
+    const resource = await repositories.resources.findMetadataById(resourceId);
+
+    const unlinkDecision = await this.evaluateCapability(actorPrincipal, 'totp.link.manage', {
       resourceId,
+      totpAccountId: resource?.totpAccountId ?? undefined,
       totpLinkOperation: 'UNLINK',
     });
-    if (!initialDecision.allowed || initialDecision.decisionCode !== 'ALLOW') {
+    if (!unlinkDecision.allowed || unlinkDecision.decisionCode !== 'ALLOW') {
       const viewDecision = await this.evaluateCapability(actorPrincipal, 'resource.view', {
         resourceId,
       });
       if (!viewDecision.allowed) {
         throw new NotFoundError('Resource not found');
       }
-      throw new ForbiddenError(initialDecision.safeExplanation);
+      throw new ForbiddenError(unlinkDecision.safeExplanation);
     }
 
-    // Verify resource exists only after caller is authorized
-    const resource = await repositories.resources.findById(resourceId);
     if (!resource) {
       throw new NotFoundError(`Resource not found: ${resourceId}`);
     }
 
     if (!resource.totpAccountId) {
       throw new NotFoundError('Resource is not linked to any TOTP account.');
-    }
-
-    const unlinkDecision = await this.evaluateCapability(actorPrincipal, 'totp.link.manage', {
-      resourceId,
-      totpAccountId: resource.totpAccountId,
-      totpLinkOperation: 'UNLINK',
-    });
-    if (!unlinkDecision.allowed || unlinkDecision.decisionCode !== 'ALLOW') {
-      throw new ForbiddenError(unlinkDecision.safeExplanation);
     }
 
     // Update the resource to remove the linked TOTP account
@@ -2909,6 +2926,20 @@ export class ResourceService {
     );
     let consumedGrantId: string | null = null;
 
+    const canSeeGrantDenial = async (suppliedGrantId?: string): Promise<boolean> => {
+      const viewResult = await hasCapability(repositories, userPrincipal, 'resource.view', {
+        resourceId,
+      });
+      if (viewResult.allowed) return true;
+      if (suppliedGrantId && repositories.approvalGrants) {
+        const grant = await repositories.approvalGrants.findById(suppliedGrantId);
+        if (grant && grant.resourceId === resourceId && grant.requesterId === actorId) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     if (hasDirectAuthority && linkIsCurrent) {
       // Direct access allowed (Resource Owner or Custody Owner)
     } else if (grantId && linkIsCurrent) {
@@ -2919,6 +2950,9 @@ export class ResourceService {
         'totp.code.read'
       );
       if (!targetVersions) {
+        if (!(await canSeeGrantDenial(grantId))) {
+          throw new NotFoundError('Resource not found');
+        }
         throw new ForbiddenError('Resource target versions could not be resolved.');
       }
 
@@ -2949,6 +2983,9 @@ export class ResourceService {
         });
       } catch (err) {
         if (err instanceof AccessDeniedError || err instanceof ConflictError) {
+          if (!(await canSeeGrantDenial(grantId))) {
+            throw new NotFoundError('Resource not found');
+          }
           throw new ForbiddenError(err.message);
         }
         throw err;
@@ -2981,6 +3018,9 @@ export class ResourceService {
               : 'No direct TOTP code authority or approval grant',
         },
       });
+      if (!hasDirectAuthority && !(await canSeeGrantDenial(grantId))) {
+        throw new NotFoundError('Resource not found');
+      }
       if (!linkIsCurrent) {
         throw new ForbiddenError(
           'The TOTP link consent is stale or malformed; relink before revealing codes.'

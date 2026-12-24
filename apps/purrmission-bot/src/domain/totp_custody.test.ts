@@ -585,6 +585,55 @@ describe('TOTP custody boundaries', () => {
     assert.equal((await repos.resources.findById(resourceId))?.totpAccountId, undefined);
   });
 
+  it('allows an external TOTP custody owner (no resource.view) to self-unlink while denying outsiders (404) and Guardians (403)', async () => {
+    const resourceOwnerId = 'res-owner-unlink';
+    const custodyOwnerId = 'ext-custody-owner';
+    const guardianId = 'explicit-guardian-unlink';
+    const outsiderId = 'outsider-unlink';
+
+    const resourceId = await createOwnedResource(resourceOwnerId);
+    await repos.guardians.add({
+      id: 'g-unlink-test',
+      resourceId,
+      discordUserId: guardianId,
+      role: 'GUARDIAN',
+    });
+    const account = await repos.totp.create({
+      ownerDiscordUserId: custodyOwnerId,
+      accountName: 'External custody seed',
+      secret: 'JBSWY3DPEHPK3PXP',
+    });
+    const linkConsent = await resourceService.createTOTPLinkConsent(
+      account.id,
+      resourceId,
+      createDiscordPrincipal(custodyOwnerId),
+      resourceOwnerId,
+      {}
+    );
+    await resourceService.linkTOTPAccount(
+      resourceId,
+      account.id,
+      createDiscordPrincipal(resourceOwnerId),
+      linkConsent.id
+    );
+
+    // Outsider gets NotFoundError (404)
+    await assert.rejects(
+      resourceService.unlinkTOTPAccount(resourceId, createDiscordPrincipal(outsiderId)),
+      (err: unknown) => err instanceof Error && err.name === 'NotFoundError'
+    );
+
+    // Visible Guardian gets ForbiddenError (403)
+    await assert.rejects(
+      resourceService.unlinkTOTPAccount(resourceId, createDiscordPrincipal(guardianId)),
+      (err: unknown) => err instanceof ForbiddenError
+    );
+
+    // External custody owner (NO resource.view) CAN self-unlink per KB §6.7
+    await resourceService.unlinkTOTPAccount(resourceId, createDiscordPrincipal(custodyOwnerId));
+    assert.equal((await repos.resources.findById(resourceId))?.totpAccountId, undefined);
+  });
+
   it('attributes unlink to the authenticated principal kind', async () => {
     const ownerId = 'resource-owner';
     const resourceId = await createOwnedResource(ownerId);

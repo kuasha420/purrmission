@@ -458,13 +458,38 @@ export class DomainPortsImpl implements DomainPorts {
     if (!project) throw new NotFoundError('Project not found');
 
     const env = await this.projectService.getEnvironmentById(projectId, envId);
-    if (!env || !env.resourceId) throw new NotFoundError('Environment not found');
+    if (!env || !env.resourceId) {
+      const viewAuth = await hasCapability(this.repositories, principal, 'project.view', {
+        projectId,
+      });
+      if (!viewAuth.allowed) {
+        throw new NotFoundError('Project not found');
+      }
+      throw new NotFoundError('Environment not found');
+    }
 
     const resourceId = env.resourceId;
 
     let directDecision: EvaluationResult | null = null;
     if (options?.grantId) {
+      const suppliedGrant = await this.repositories.approvalGrants.findById(options.grantId);
+      const isOwnGrantForResource = Boolean(
+        suppliedGrant &&
+        suppliedGrant.resourceId === resourceId &&
+        suppliedGrant.requesterId === principal.subjectId
+      );
+      const ensureGrantErrorVisibility = async (): Promise<void> => {
+        if (isOwnGrantForResource) return;
+        const viewAuth = await hasCapability(this.repositories, principal, 'project.view', {
+          projectId,
+        });
+        if (!viewAuth.allowed) {
+          throw new NotFoundError('Project not found');
+        }
+      };
+
       if (!options.keys || options.keys.length === 0) {
+        await ensureGrantErrorVisibility();
         throw new ForbiddenError('Grant-based secret reveal requires explicit key(s).');
       }
       // Delegated access via grant
@@ -476,6 +501,7 @@ export class DomainPortsImpl implements DomainPorts {
         options.keys
       );
       if (!versions) {
+        await ensureGrantErrorVisibility();
         throw new ForbiddenError('Failed to resolve target versions for grant consumption');
       }
 
@@ -497,6 +523,7 @@ export class DomainPortsImpl implements DomainPorts {
         );
       } catch (err) {
         if (err instanceof AccessDeniedError || err instanceof ConflictError) {
+          await ensureGrantErrorVisibility();
           throw new ForbiddenError(err.message);
         }
         throw err;
@@ -631,7 +658,15 @@ export class DomainPortsImpl implements DomainPorts {
     if (!project) throw new NotFoundError('Project not found');
 
     const env = await this.projectService.getEnvironmentById(dto.projectId, dto.envId);
-    if (!env || !env.resourceId) throw new NotFoundError('Environment not found');
+    if (!env || !env.resourceId) {
+      const viewAuth = await hasCapability(this.repositories, principal, 'project.view', {
+        projectId: dto.projectId,
+      });
+      if (!viewAuth.allowed) {
+        throw new NotFoundError('Project not found');
+      }
+      throw new NotFoundError('Environment not found');
+    }
 
     const auth = await hasCapability(this.repositories, principal, 'secret.write', {
       projectId: dto.projectId,

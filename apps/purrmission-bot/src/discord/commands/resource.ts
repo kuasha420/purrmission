@@ -953,24 +953,32 @@ async function handleUnlink2FA(
   const { resources } = context.repositories;
   const principal = createDiscordPrincipal(userId, interaction.id);
 
-  const canView = await hasResourceCapability(
-    context,
+  // Look up metadata internally so an external TOTP custody owner (without resource.view)
+  // can still unlink their own account per KB §6.7, while outsiders get an opaque denial.
+  const resource = await resources.findMetadataById(resourceId);
+  const canUnlink = await hasCapability(context.repositories, principal, 'totp.link.manage', {
     resourceId,
-    userId,
-    'resource.view',
-    undefined,
-    interaction.id
-  );
-  if (!canView) {
+    totpAccountId: resource?.totpAccountId ?? undefined,
+    totpLinkOperation: 'UNLINK',
+  });
+  if (!canUnlink.allowed) {
+    const canView = await hasResourceCapability(
+      context,
+      resourceId,
+      userId,
+      'resource.view',
+      undefined,
+      interaction.id
+    );
     await interaction.reply({
-      content: OPAQUE_RESOURCE_DENIAL,
+      content: canView
+        ? '❌ You do not have permission to unlink the 2FA account from this resource.'
+        : OPAQUE_RESOURCE_DENIAL,
       ephemeral: true,
     });
     return;
   }
 
-  // Check resource exists via metadata projection only after visibility check
-  const resource = await resources.findMetadataById(resourceId);
   if (!resource) {
     await interaction.reply({
       content: OPAQUE_RESOURCE_DENIAL,
