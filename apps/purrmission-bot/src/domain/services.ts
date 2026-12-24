@@ -160,6 +160,7 @@ export interface CreateApprovalRequestResult {
   resource?: Resource;
   guardians?: Guardian[];
   error?: string;
+  errorCode?: 'RATE_LIMITED';
 }
 
 /**
@@ -276,6 +277,7 @@ export class ApprovalService {
       return {
         success: false,
         error: 'Rate limit exceeded for approval request creation',
+        errorCode: 'RATE_LIMITED',
       };
     }
 
@@ -361,13 +363,6 @@ export class ApprovalService {
       return {
         success: false,
         error: 'Resource has no guardians configured',
-      };
-    }
-
-    if (input.expiresInMs !== undefined && input.expiresInMs <= 0) {
-      return {
-        success: false,
-        error: 'expiresInMs must be a positive number',
       };
     }
 

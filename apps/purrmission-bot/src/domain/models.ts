@@ -194,6 +194,7 @@ export type ApprovalRequestMetadataProjection = Pick<
   | 'targetType'
   | 'targetId'
   | 'targetKey'
+  | 'canonicalKeySet'
   | 'canonicalKeyDigest'
   | 'targetVersion'
   | 'policyVersion'

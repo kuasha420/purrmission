@@ -1180,4 +1180,24 @@ describe('Wave A SERVICE bypass and WEB principal regression tests', () => {
     assert.equal(webGrantConsume.allowed, true);
     assert.equal(webGrantConsume.reasonCode, 'GRANT');
   });
+
+  it('denies direct totp.code.read for resource-bound SERVICE principals even with scope', async () => {
+    const boundService: Principal = {
+      type: 'SERVICE',
+      id: 'svc-totp-direct',
+      subjectId: 'deploy-bot',
+      authKind: 'SERVICE',
+      audience: 'service',
+      credentialTarget: { type: 'RESOURCE', id: RESOURCE_ID },
+      scopes: ['resource.view', 'totp.code.read'],
+    };
+
+    const result = await hasCapability(capabilityRepositories(), boundService, 'totp.code.read', {
+      projectId: PROJECT_ID,
+      resourceId: RESOURCE_ID,
+    });
+    assert.equal(result.allowed, false);
+    assert.equal(result.decisionCode, 'DENY');
+    assert.equal(result.reasonCode, 'NO_ROLE');
+  });
 });

@@ -557,9 +557,6 @@ export async function hasCapability(
       return deny('NO_ROLE', 'No TOTP metadata access');
 
     case 'totp.code.read':
-      if (isServicePrincipal(principal) && resourceId) {
-        return allow('SERVICE', 'Target-bound service credential can read TOTP code.');
-      }
       if (!context.resourceId && context.totpAccountId && repositories.totp && userId) {
         const account = await repositories.totp.findMetadataById(context.totpAccountId);
         if (account?.ownerDiscordUserId === userId) {

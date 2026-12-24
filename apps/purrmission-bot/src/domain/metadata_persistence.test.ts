@@ -369,4 +369,93 @@ describe('repository-backed metadata persistence', () => {
       originalProjectVersion
     );
   });
+
+  it('projects multi-key SECRET_BUNDLE requests and preserves pagination across unprojectable rows', async () => {
+    const { repositories, services, resource } = await fixture();
+    await repositories.resourceFields.create({
+      resourceId: resource.id,
+      name: 'API_KEY',
+      value: 'ciphertext-api-key',
+    });
+    await repositories.resourceFields.create({
+      resourceId: resource.id,
+      name: 'DB_PASS',
+      value: 'ciphertext-db-pass',
+    });
+
+    // Insert an unprojectable legacy-action row ahead of the bundle request
+    await repositories.approvalRequests.create({
+      id: 'unprojectable-legacy-req',
+      resourceId: resource.id,
+      status: 'PENDING',
+      context: null,
+      requesterId: 'bundle-requester',
+      requesterType: 'DISCORD_USER',
+      authKind: 'DISCORD',
+      authFamily: 'DISCORD',
+      audience: 'purrmission-bot',
+      action: 'legacy.unknown.action',
+      targetType: 'RESOURCE',
+      targetKey: null,
+      targetVersion: 'v1',
+      policyVersion: 'v1',
+      constraints: null,
+      deliveryState: 'PENDING',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    const bundleReq = await services.approval.createApprovalRequest({
+      resourceId: resource.id,
+      principal: createDiscordPrincipal('bundle-requester'),
+      action: 'secret.value.read',
+      canonicalKeys: ['DB_PASS', 'API_KEY'],
+      authFamily: 'PAWTHY_CLI',
+      audience: 'cli',
+    });
+    assert.ok(bundleReq.success && bundleReq.request);
+    assert.equal(bundleReq.request.targetType, 'SECRET_BUNDLE');
+    assert.equal(bundleReq.request.targetKey, null);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    const secondReq = await services.approval.createApprovalRequest({
+      resourceId: resource.id,
+      principal: createDiscordPrincipal('bundle-requester'),
+      action: 'secret.value.read',
+      targetKey: 'API_KEY',
+      authFamily: 'PAWTHY_CLI',
+      audience: 'cli',
+    });
+    assert.ok(secondReq.success && secondReq.request);
+
+    // Paginate limit=1: must return bundleReq (page 1) and secondReq (page 2), never truncating on unprojectable row
+    const page1 = await services.metadata.listRequests(createDiscordPrincipal('bundle-requester'), {
+      limit: 1,
+    });
+    assert.equal(page1.items.length, 1);
+    assert.equal(page1.items[0]?.id, bundleReq.request.id);
+    assert.equal(page1.items[0]?.target.kind, 'SECRET_BUNDLE');
+    if (page1.items[0]?.target.kind === 'SECRET_BUNDLE') {
+      assert.deepEqual(page1.items[0].target.canonicalKeySet, ['API_KEY', 'DB_PASS']);
+      assert.equal(page1.items[0].target.canonicalKeyDigest, bundleReq.request.canonicalKeyDigest);
+    }
+    assert.ok(page1.nextCursor);
+
+    const page2 = await services.metadata.listRequests(createDiscordPrincipal('bundle-requester'), {
+      limit: 1,
+      cursor: page1.nextCursor,
+    });
+    assert.equal(page2.items.length, 1);
+    assert.equal(page2.items[0]?.id, secondReq.request.id);
+    assert.equal(page2.items[0]?.target.kind, 'SECRET');
+    assert.equal(page2.nextCursor, null);
+
+    // Guardian queue also sees the SECRET_BUNDLE request
+    const queue = await services.metadata.listRequests(createDiscordPrincipal('guardian'), {
+      scope: 'queue',
+    });
+    const queueBundle = queue.items.find((item) => item.id === bundleReq.request?.id);
+    assert.ok(queueBundle);
+    assert.equal(queueBundle.target.kind, 'SECRET_BUNDLE');
+  });
 });

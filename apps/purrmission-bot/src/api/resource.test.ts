@@ -193,6 +193,18 @@ describe('Resource API', () => {
       )
     );
 
+    const serviceTotpRejected = await server.inject({
+      method: 'POST',
+      url: `/api/resources/${resourceId}/service-credentials`,
+      headers: { Authorization: `Bearer ${validToken}` },
+      payload: {
+        serviceName: 'deployment-worker',
+        name: 'Forbidden direct TOTP service key',
+        scopes: ['totp.code.read'],
+      },
+    });
+    assert.strictEqual(serviceTotpRejected.statusCode, 400);
+
     const serviceResponse = await server.inject({
       method: 'POST',
       url: `/api/resources/${resourceId}/service-credentials`,
