@@ -1,0 +1,98 @@
+@layer components {
+  .controlsBar {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding-block-end: var(--space-4);
+    border-block-end: 1px solid var(--color-border);
+  }
+
+  .scopeRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-4);
+  }
+
+  .scopeTargetField {
+    flex: 1 1 16rem;
+    max-inline-size: 24rem;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .filterGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr));
+    gap: var(--space-3);
+    align-items: end;
+  }
+
+  .filterActions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .rowTrigger {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    text-align: start;
+    color: var(--color-ink);
+    font-weight: 600;
+    inline-size: 100%;
+    transition-property: color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .rowTrigger:hover {
+    color: var(--color-accent);
+  }
+
+  .cellTrigger {
+    display: inline-block;
+    inline-size: 100%;
+    text-align: start;
+    color: inherit;
+    font: inherit;
+  }
+
+  .correlationCell {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink-muted);
+    max-inline-size: 12rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .payloadSection {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding-block-start: var(--space-4);
+    border-block-start: 1px solid var(--color-border);
+  }
+
+  .payloadList {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    gap: var(--space-3) var(--space-5);
+  }
+
+  .projectionNote {
+    font-size: var(--text-sm);
+    color: var(--color-ink-muted);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rowTrigger {
+      transition-duration: 0ms;
+    }
+  }
+}
