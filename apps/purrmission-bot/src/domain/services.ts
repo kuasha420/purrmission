@@ -1137,14 +1137,6 @@ export class ApprovalService {
         grant,
       };
 
-      if (request.callbackUrl) {
-        result.action = {
-          type: 'CALL_CALLBACK_URL',
-          url: request.callbackUrl,
-          status: newStatus,
-        };
-      }
-
       return result;
     } catch (err) {
       if (err instanceof ConflictError) {
@@ -1283,45 +1275,6 @@ export class ApprovalService {
    */
   async getApprovalRequest(id: string): Promise<ApprovalRequest | null> {
     return this.deps.repositories.approvalRequests.findById(id);
-  }
-
-  /**
-   * Find an active (PENDING or APPROVED) approval request for a resource and requester.
-   */
-  async findActiveApproval(
-    resourceId: string,
-    requesterId: string,
-    action: string = 'resource.view',
-    targetKey: string | null = null
-  ): Promise<ApprovalRequest | null> {
-    return this.deps.repositories.approvalRequests.findActiveByRequester(
-      resourceId,
-      requesterId,
-      action,
-      targetKey
-    );
-  }
-
-  /**
-   * Find an active, unconsumed approval grant.
-   */
-  async findActiveUnconsumedGrant(
-    resourceId: string,
-    requesterId: string,
-    action: string,
-    targetKey: string | null,
-    canonicalKeyDigest?: string | null
-  ): Promise<ApprovalGrant | null> {
-    if (!this.deps.repositories.approvalGrants) {
-      return null;
-    }
-    return this.deps.repositories.approvalGrants.findActiveUnconsumed(
-      resourceId,
-      requesterId,
-      action,
-      targetKey,
-      canonicalKeyDigest
-    );
   }
 
   /**
@@ -3379,27 +3332,9 @@ export class ResourceService {
     }
   }
 
-  /**
-   * List all fields for a resource.
-   * Note: This method returns full field objects, including their values.
-   * Access control must be handled by the caller to ensure only authorized users can see these values.
-   */
-  async listFields(resourceId: string): Promise<ResourceField[]> {
-    const { repositories } = this.deps;
-    return repositories.resourceFields.findByResourceId(resourceId);
-  }
-
   async listFieldsMetadata(resourceId: string): Promise<ResourceFieldMetadata[]> {
     const { repositories } = this.deps;
     return repositories.resourceFields.findMetadataByResourceId(resourceId);
-  }
-
-  /**
-   * Get a specific field for a resource.
-   */
-  async getField(resourceId: string, name: string): Promise<ResourceField | null> {
-    const { repositories } = this.deps;
-    return repositories.resourceFields.findByResourceAndName(resourceId, name);
   }
 
   async revealField(
@@ -3643,18 +3578,6 @@ export class ResourceService {
   }
 
   /**
-   * Create or update a resource field.
-   *
-   * If a field with the given name already exists for the resource, its value is updated.
-   * Otherwise, a new field is created.
-   *
-   * @param resourceId - The identifier of the resource to which the field belongs.
-   * @param name - The name of the field to create or update.
-   * @param value - The value to set for the field.
-   * @returns A promise that resolves to the created or updated {@link ResourceField}.
-   * @throws ResourceNotFoundError If the specified resource does not exist.
-   */
-  /**
    * Set secrets in batch with strict validation constraints and transactional execution.
    */
   async setSecrets(
@@ -3747,76 +3670,6 @@ export class ResourceService {
         );
       }
     });
-  }
-
-  async upsertField(resourceId: string, name: string, value: string): Promise<ResourceField> {
-    const { repositories } = this.deps;
-
-    // Verify resource exists
-    const resource = await repositories.resources.findById(resourceId);
-    if (!resource) {
-      throw new ResourceNotFoundError(`Resource not found: ${resourceId}`);
-    }
-
-    try {
-      const field = await this.runTransaction(async (tx) => {
-        const existing = await repositories.resourceFields.findMetadataByResourceAndName(
-          resourceId,
-          name,
-          tx
-        );
-        let resultField;
-        let eventType: 'SECRET_CREATE' | 'SECRET_UPDATE' = 'SECRET_CREATE';
-
-        if (existing) {
-          resultField = await repositories.resourceFields.update(existing.id, value, tx);
-          eventType = 'SECRET_UPDATE';
-        } else {
-          resultField = await repositories.resourceFields.create(
-            {
-              resourceId,
-              name,
-              value,
-            },
-            tx
-          );
-        }
-
-        await this.audit.log(
-          {
-            eventFamily: 'SECRET_LIFECYCLE',
-            eventType,
-            surface: 'DOMAIN',
-            operation: existing ? 'secret.update' : 'secret.create',
-            outcomeCode: 'SUCCESS',
-            capability: 'secret.write',
-            decisionCode: 'ALLOW',
-            reasonCode: 'SERVICE',
-            authoritySources: ['SCOPED_CREDENTIAL'],
-            targetType: 'SECRET',
-            targetId: `${resourceId}:${name}`,
-            actorType: 'SERVICE',
-            principalId: 'service:system',
-            actorId: 'system',
-            authKind: 'SERVICE',
-            resourceId,
-            payload: { fieldName: name },
-          },
-          tx
-        );
-        return resultField;
-      });
-
-      logger.info('Upserted resource field', { resourceId, fieldName: name });
-      return field;
-    } catch (err) {
-      logger.error('Failed to upsert field atomically', {
-        resourceId,
-        name,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      throw err;
-    }
   }
 }
 

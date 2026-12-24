@@ -115,7 +115,7 @@ class RepositoryMetadataSource implements SubjectBoundMetadataSource {
       resources.map(async (resource) => {
         const request = requestByResource.get(resource.id);
         return {
-          ...(await this.resourceRecord(resource)),
+          ...(await this.resourceRecord(resource, environmentByResource)),
           ...(request ? { requestId: request.id } : {}),
         };
       })
@@ -152,8 +152,23 @@ class RepositoryMetadataSource implements SubjectBoundMetadataSource {
     return dedupe([...own, ...queue], ({ id }) => id);
   }
 
-  private async resourceRecord(resource: ResourceMetadata): Promise<ResourceMetadataRecord> {
-    const environment = await this.repositories.projects.findEnvironmentByResourceId(resource.id);
+  private async resolveEnvironmentForResource(
+    resourceId: string,
+    environmentCache: Map<string, Environment | null>
+  ): Promise<Environment | null> {
+    if (environmentCache.has(resourceId)) {
+      return environmentCache.get(resourceId) ?? null;
+    }
+    const environment = await this.repositories.projects.findEnvironmentByResourceId(resourceId);
+    environmentCache.set(resourceId, environment);
+    return environment;
+  }
+
+  private async resourceRecord(
+    resource: ResourceMetadata,
+    environmentCache: Map<string, Environment | null>
+  ): Promise<ResourceMetadataRecord> {
+    const environment = await this.resolveEnvironmentForResource(resource.id, environmentCache);
     return {
       id: resource.id,
       ...(environment ? { projectId: environment.projectId, environmentId: environment.id } : {}),
@@ -206,6 +221,11 @@ class RepositoryMetadataSource implements SubjectBoundMetadataSource {
   async listSecretCandidates(subjectId: string, criteria: SubjectBoundMetadataCriteria) {
     const projects = await this.projectsForMember(subjectId);
     const memberEnvironments = await this.environmentsForProjects(projects);
+    const environmentByResource = new Map<string, Environment | null>(
+      memberEnvironments.flatMap((environment) =>
+        environment.resourceId ? [[environment.resourceId, environment] as const] : []
+      )
+    );
     const ownerGuardianships = (await this.repositories.guardians.findByUserId(subjectId)).filter(
       ({ role }) => role === 'OWNER'
     );
@@ -244,25 +264,31 @@ class RepositoryMetadataSource implements SubjectBoundMetadataSource {
       ],
       ({ field }) => field.id
     );
-    const records = await Promise.all(
-      scopedFields.map(async ({ field, requestId }): Promise<SecretMetadataRecord> => {
-        const environment = await this.repositories.projects.findEnvironmentByResourceId(
-          field.resourceId
-        );
-        return {
-          id: field.id,
-          ...(environment
-            ? { projectId: environment.projectId, environmentId: environment.id }
-            : {}),
-          resourceId: field.resourceId,
-          ...(requestId ? { requestId } : {}),
-          key: field.name,
-          version: field.version,
-          createdAt: field.createdAt,
-          updatedAt: field.updatedAt,
-        };
-      })
+    const missingResourceIds = [
+      ...new Set(
+        scopedFields
+          .map(({ field }) => field.resourceId)
+          .filter((resourceId) => !environmentByResource.has(resourceId))
+      ),
+    ];
+    await Promise.all(
+      missingResourceIds.map((resourceId) =>
+        this.resolveEnvironmentForResource(resourceId, environmentByResource)
+      )
     );
+    const records: SecretMetadataRecord[] = scopedFields.map(({ field, requestId }) => {
+      const environment = environmentByResource.get(field.resourceId) ?? null;
+      return {
+        id: field.id,
+        ...(environment ? { projectId: environment.projectId, environmentId: environment.id } : {}),
+        resourceId: field.resourceId,
+        ...(requestId ? { requestId } : {}),
+        key: field.name,
+        version: field.version,
+        createdAt: field.createdAt,
+        updatedAt: field.updatedAt,
+      };
+    });
     return page(
       records,
       criteria,
@@ -274,24 +300,26 @@ class RepositoryMetadataSource implements SubjectBoundMetadataSource {
   async listTOTPCandidates(subjectId: string, criteria: SubjectBoundMetadataCriteria) {
     const personal = await this.repositories.totp.findMetadataByOwnerDiscordUserId(subjectId);
     const resourceRecords = await this.subjectResources(subjectId);
-    const resources = await Promise.all(
-      resourceRecords.map(({ id }) => this.repositories.resources.findMetadataById(id))
+    const resourceRecordById = new Map(resourceRecords.map((record) => [record.id, record]));
+    const resources = await this.repositories.resources.findMetadataManyByIds(
+      resourceRecords.map(({ id }) => id)
     );
     const linked = await Promise.all(
       resources
-        .filter((resource) => resource?.totpAccountId)
+        .filter((resource) => resource.totpAccountId)
         .map(async (resource): Promise<TOTPMetadataRecord | null> => {
-          if (!resource?.totpAccountId) return null;
+          if (!resource.totpAccountId) return null;
           const account = await this.repositories.totp.findMetadataById(resource.totpAccountId);
           if (!account) return null;
-          const environment = await this.repositories.projects.findEnvironmentByResourceId(
-            resource.id
-          );
+          const resourceRecord = resourceRecordById.get(resource.id);
           return {
             scope: 'LINKED',
             id: account.id,
-            ...(environment
-              ? { projectId: environment.projectId, environmentId: environment.id }
+            ...(resourceRecord?.projectId && resourceRecord?.environmentId
+              ? {
+                  projectId: resourceRecord.projectId,
+                  environmentId: resourceRecord.environmentId,
+                }
               : {}),
             resourceId: resource.id,
             resourceVersion: resource.version,
@@ -328,11 +356,19 @@ class RepositoryMetadataSource implements SubjectBoundMetadataSource {
   }
 
   private async requestRecord(
-    request: ApprovalRequestMetadataProjection
+    request: ApprovalRequestMetadataProjection,
+    resourceCache: Map<string, ResourceMetadata | null>,
+    environmentCache: Map<string, Environment | null>
   ): Promise<RequestMetadataRecord | null> {
-    const resource = await this.repositories.resources.findMetadataById(request.resourceId);
+    if (!resourceCache.has(request.resourceId)) {
+      resourceCache.set(
+        request.resourceId,
+        await this.repositories.resources.findMetadataById(request.resourceId)
+      );
+    }
+    const resource = resourceCache.get(request.resourceId) ?? null;
     if (!resource) return null;
-    const environment = await this.repositories.projects.findEnvironmentByResourceId(resource.id);
+    const environment = await this.resolveEnvironmentForResource(resource.id, environmentCache);
     const action = request.action as RequestMetadataAction;
     let target: RequestMetadataRecord['target'];
     if (action === 'secret.value.read') {
@@ -439,9 +475,27 @@ class RepositoryMetadataSource implements SubjectBoundMetadataSource {
         );
       });
 
+    const candidateResourceIds = [...new Set(ordered.map(({ request }) => request.resourceId))];
+    const batchedResources =
+      candidateResourceIds.length > 0
+        ? await this.repositories.resources.findMetadataManyByIds(candidateResourceIds)
+        : [];
+    const resourceCache = new Map<string, ResourceMetadata | null>(
+      candidateResourceIds.map((resourceId) => [resourceId, null])
+    );
+    for (const resource of batchedResources) {
+      resourceCache.set(resource.id, resource);
+    }
+    const environmentCache = new Map<string, Environment | null>();
+    await Promise.all(
+      candidateResourceIds.map((resourceId) =>
+        this.resolveEnvironmentForResource(resourceId, environmentCache)
+      )
+    );
+
     const projected: RequestMetadataRecord[] = [];
     for (const { request } of ordered) {
-      const record = await this.requestRecord(request);
+      const record = await this.requestRecord(request, resourceCache, environmentCache);
       if (record !== null) {
         projected.push(record);
         if (projected.length >= criteria.limit) break;

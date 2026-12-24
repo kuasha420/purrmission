@@ -7,7 +7,10 @@ import { rateLimiter } from '../infra/rateLimit.js';
 import { AuditService } from './audit.js';
 import { correlationStorage } from '../logging/correlationContext.js';
 import { validatePrincipal } from './principal.js';
+import { ForbiddenError } from './errors.js';
 import type { Prisma } from '@prisma/client';
+
+export { ForbiddenError };
 
 export class InvalidGrantError extends Error {
   constructor(message = 'invalid_grant') {
@@ -27,13 +30,6 @@ export class AccessDeniedError extends Error {
   constructor(message = 'access_denied') {
     super(message);
     this.name = 'AccessDeniedError';
-  }
-}
-
-export class ForbiddenError extends Error {
-  constructor(message = 'Forbidden') {
-    super(message);
-    this.name = 'ForbiddenError';
   }
 }
 

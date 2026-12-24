@@ -97,11 +97,34 @@ DISCORD_BOT_TOKEN=token123
 DISCORD_CLIENT_ID=client123
 DISCORD_GUILD_ID=guild123
 ENCRYPTION_KEY=${'a'.repeat(64)}
-DATABASE_URL="file:./mydb.sqlite"
+DATABASE_URL="file:../other/mydb.sqlite"
         `;
     const result = runValidator(invalidDirEnv);
     assert.strictEqual(result.status, 1);
     assert.ok(result.stderr.includes('must point to a file inside a "data/" directory'));
+  });
+
+  it('should resolve relative SQLite URLs against prisma/ and strip query params', () => {
+    const nestedInPrismaEnv = `
+DISCORD_BOT_TOKEN=token123
+DISCORD_CLIENT_ID=client123
+DISCORD_GUILD_ID=guild123
+ENCRYPTION_KEY=${'a'.repeat(64)}
+DATABASE_URL="file:./data/prod.db?mode=rwc"
+        `;
+    const badResult = runValidator(nestedInPrismaEnv);
+    assert.strictEqual(badResult.status, 1);
+    assert.ok(badResult.stderr.includes('points to a volatile directory'));
+
+    const validQueryAndEncodingEnv = `
+DISCORD_BOT_TOKEN=token123
+DISCORD_CLIENT_ID=client123
+DISCORD_GUILD_ID=guild123
+ENCRYPTION_KEY=${'a'.repeat(64)}
+DATABASE_URL="file:../data/my%20prod.db?connection_limit=1"
+        `;
+    const goodResult = runValidator(validQueryAndEncodingEnv);
+    assert.strictEqual(goodResult.status, 0, `Unexpected failure: ${goodResult.stderr}`);
   });
 
   it('should NOT fail for valid paths containing the string "prisma" but not as a segment', () => {
@@ -297,5 +320,69 @@ OUTBOX_INTEGRITY_KEYS_JSON='{"outbox-old":"${'4'.repeat(64)}"}'
         `Expected reuse error for ${label}, got: ${result.stderr}`
       );
     }
+  });
+
+  it('should validate legacy CREDENTIAL_HMAC_KEYS when provided', () => {
+    const badLegacyEnv = `
+DISCORD_BOT_TOKEN=token123
+DISCORD_CLIENT_ID=client123
+DISCORD_GUILD_ID=guild123
+ENCRYPTION_KEY=${'a'.repeat(64)}
+DATABASE_URL="file:../data/prod.db"
+CREDENTIAL_HMAC_KEYS=too-short
+`;
+    const badResult = runValidator(badLegacyEnv);
+    assert.strictEqual(badResult.status, 1);
+    assert.ok(badResult.stderr.includes('CREDENTIAL_HMAC_KEYS entries must each be at least 32'));
+
+    const goodLegacyEnv = badLegacyEnv.replace(
+      'CREDENTIAL_HMAC_KEYS=too-short',
+      `CREDENTIAL_HMAC_KEYS=${'k'.repeat(32)},${'m'.repeat(32)}`
+    );
+    const goodResult = runValidator(goodLegacyEnv);
+    assert.strictEqual(goodResult.status, 0, `Unexpected failure: ${goodResult.stderr}`);
+  });
+
+  it('should validate EXTERNAL_API_URL protocol and syntax when provided', () => {
+    const badProto = `${validProdBase}\nEXTERNAL_API_URL=ftp://example.com\n`;
+    const badProtoRes = runValidator(badProto);
+    assert.strictEqual(badProtoRes.status, 1);
+    assert.ok(badProtoRes.stderr.includes('EXTERNAL_API_URL must use http: or https: protocol'));
+
+    const badUrl = `${validProdBase}\nEXTERNAL_API_URL=not-a-url\n`;
+    const badUrlRes = runValidator(badUrl);
+    assert.strictEqual(badUrlRes.status, 1);
+    assert.ok(badUrlRes.stderr.includes('EXTERNAL_API_URL must be a valid URL'));
+
+    const goodUrl = `${validProdBase}\nEXTERNAL_API_URL=https://api.example.com\n`;
+    const goodUrlRes = runValidator(goodUrl);
+    assert.strictEqual(goodUrlRes.status, 0, `Unexpected failure: ${goodUrlRes.stderr}`);
+  });
+
+  it('should validate AUDIT_CHECKPOINT_INTERVAL and BACKUP_* numeric bounds when provided', () => {
+    const badBounds = `${validProdBase}
+AUDIT_CHECKPOINT_INTERVAL=0
+BACKUP_RETENTION_DAYS=4000
+BACKUP_MIN_RECOVERY_COPIES=0
+BACKUP_MAX_AGE_MINUTES=-5
+BACKUP_MAX_DATABASE_BYTES=999999999
+`;
+    const badRes = runValidator(badBounds);
+    assert.strictEqual(badRes.status, 1);
+    assert.ok(badRes.stderr.includes('AUDIT_CHECKPOINT_INTERVAL must be an integer'));
+    assert.ok(badRes.stderr.includes('BACKUP_RETENTION_DAYS must be an integer'));
+    assert.ok(badRes.stderr.includes('BACKUP_MIN_RECOVERY_COPIES must be an integer'));
+    assert.ok(badRes.stderr.includes('BACKUP_MAX_AGE_MINUTES must be an integer'));
+    assert.ok(badRes.stderr.includes('BACKUP_MAX_DATABASE_BYTES must be an integer'));
+
+    const goodBounds = `${validProdBase}
+AUDIT_CHECKPOINT_INTERVAL=500
+BACKUP_RETENTION_DAYS=30
+BACKUP_MIN_RECOVERY_COPIES=3
+BACKUP_MAX_AGE_MINUTES=60
+BACKUP_MAX_DATABASE_BYTES=10485760
+`;
+    const goodRes = runValidator(goodBounds);
+    assert.strictEqual(goodRes.status, 0, `Unexpected failure: ${goodRes.stderr}`);
   });
 });

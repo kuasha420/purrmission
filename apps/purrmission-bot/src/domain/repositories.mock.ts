@@ -112,18 +112,6 @@ export class InMemoryResourceRepository implements ResourceRepository {
     return updated;
   }
 
-  async findManyByIds(ids: string[], query?: string): Promise<Resource[]> {
-    const normalizedQuery = query?.toLowerCase();
-    const result: Resource[] = [];
-    for (const id of ids) {
-      const resource = this.resources.get(id);
-      if (resource && (!normalizedQuery || resource.name.toLowerCase().includes(normalizedQuery))) {
-        result.push(resource);
-      }
-    }
-    return result;
-  }
-
   async findMetadataById(id: string): Promise<ResourceMetadata | null> {
     const resource = this.resources.get(id);
     if (!resource) return null;

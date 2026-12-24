@@ -890,32 +890,18 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       return reply.status(400).send({ error: 'validation_error', details: error.issues });
     }
     const err = error as Error & { name?: string; message?: string; code?: string };
-    const errCode = (err as unknown as DomainError).code;
+    const errCode = error instanceof DomainError ? error.code : err.code;
 
-    if (err.name === 'DuplicateError' || err.name === 'ConflictError' || errCode === 'CONFLICT') {
+    if (errCode === 'CONFLICT') {
       return reply.status(409).send({ error: 'conflict', message: err.message });
     }
-    if (
-      err.name === 'ResourceNotFoundError' ||
-      err.name === 'NotFoundError' ||
-      errCode === 'NOT_FOUND'
-    ) {
+    if (errCode === 'NOT_FOUND') {
       return reply.status(404).send({ error: 'not_found', message: err.message });
     }
-    if (
-      err.name === 'AccessDeniedError' ||
-      err.name === 'UnauthorizedError' ||
-      err.name === 'AuthUnauthorizedError' ||
-      errCode === 'UNAUTHORIZED'
-    ) {
+    if (err.name === 'AccessDeniedError' || errCode === 'UNAUTHORIZED') {
       return reply.status(401).send({ error: 'unauthorized', message: err.message });
     }
-    if (
-      err.name === 'ForbiddenError' ||
-      err.name === 'AuthForbiddenError' ||
-      err.name === 'MetadataAuthorizationError' ||
-      errCode === 'FORBIDDEN'
-    ) {
+    if (err.name === 'MetadataAuthorizationError' || errCode === 'FORBIDDEN') {
       return reply.status(403).send({
         error: 'INSUFFICIENT_PERMISSIONS',
         message: err.message,
@@ -923,7 +909,6 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     }
     if (
       err.name === 'SlowDownError' ||
-      err.name === 'RateLimitError' ||
       errCode === 'RATE_LIMIT_EXCEEDED' ||
       (err.message && err.message.includes('Rate limit exceeded'))
     ) {
@@ -935,11 +920,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     if (err.name === 'ExpiredTokenError') {
       return reply.status(400).send({ error: 'expired_token' });
     }
-    if (
-      err.name === 'ValidationError' ||
-      err.name === 'MetadataContractError' ||
-      errCode === 'VALIDATION_FAILED'
-    ) {
+    if (err.name === 'MetadataContractError' || errCode === 'VALIDATION_FAILED') {
       return reply.status(400).send({ error: 'validation_error', message: err.message });
     }
 

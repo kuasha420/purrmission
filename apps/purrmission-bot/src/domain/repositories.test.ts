@@ -1,19 +1,26 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   Prisma,
+  PrismaClient,
   type ApprovalGrant as PrismaApprovalGrant,
   type ApprovalRequest as PrismaApprovalRequest,
-  type PrismaClient,
 } from '@prisma/client';
 
 import {
   PrismaApprovalGrantRepository,
   PrismaApprovalRequestRepository,
+  PrismaAuditRepository,
   PrismaResourceFieldRepository,
   PrismaResourceRepository,
   PrismaTOTPRepository,
+  type Repositories,
 } from './repositories.js';
+import { AuditService } from './audit.js';
 import { encryptValue } from '../infra/crypto.js';
 import type { TOTPLinkEnvelope } from './models.js';
 
@@ -286,6 +293,115 @@ describe('Prisma repository domain adapters', () => {
       );
       assert.strictEqual(prismaCalls, 2);
       assert.strictEqual(txCalls, 2);
+    });
+  });
+
+  describe('PrismaAuditRepository.findByScope(SUBJECT) (real SQLite)', () => {
+    it('matches and pseudonymizes payload-only subject identifiers while skipping unrelated rows', async () => {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'purrmission-audit-scope-'));
+      const dbPath = path.join(tempDir, 'test.db');
+      const repoRoot = path.resolve(process.cwd(), '../..');
+      const migrationsRoot = path.join(repoRoot, 'prisma', 'migrations');
+      const migrations = fs
+        .readdirSync(migrationsRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+      for (const migration of migrations) {
+        const sql = fs.readFileSync(path.join(migrationsRoot, migration, 'migration.sql'), 'utf8');
+        execFileSync('sqlite3', ['-bail', dbPath], { input: sql });
+      }
+
+      const prisma = new PrismaClient({
+        datasources: { db: { url: `file:${dbPath}` } },
+      });
+      try {
+        const auditRepo = new PrismaAuditRepository(prisma);
+        const repositories = {
+          transaction: <T>(callback: (tx: Prisma.TransactionClient) => Promise<T>) =>
+            prisma.$transaction(callback),
+          audit: auditRepo,
+        } as Repositories;
+        const securityConfig = {
+          auditIntegrityKey: Buffer.alloc(32, 0x41),
+          auditIntegrityKeyId: 'audit-test-v1',
+          outboxIntegrityKey: Buffer.alloc(32, 0x42),
+          outboxIntegrityKeyId: 'outbox-test-v1',
+          retentionDays: 365,
+          checkpointInterval: 1000,
+        };
+        const auditService = new AuditService({ repositories }, securityConfig);
+
+        // Event where subject appears ONLY inside JSON payload (e.g. PROJECT_MEMBER_ADD)
+        await auditService.log({
+          eventFamily: 'PROJECT_MEMBERSHIP',
+          eventType: 'PROJECT_MEMBER_ADD',
+          surface: 'HTTP',
+          operation: 'project.member.add',
+          outcomeCode: 'SUCCESS',
+          decisionCode: 'ALLOW',
+          reasonCode: 'AUTHENTICATED_SUBJECT',
+          authoritySources: ['PROJECT_OWNER'],
+          targetType: 'PROJECT',
+          targetId: 'proj-1',
+          actorType: 'DISCORD_USER',
+          principalId: 'discord:owner-1',
+          actorId: 'owner-1',
+          authKind: 'DISCORD',
+          projectId: 'proj-1',
+          payload: { memberUserId: 'payload-only-user-42', role: 'WRITER' },
+        });
+
+        // Unrelated event (must NOT match subject query)
+        await auditService.log({
+          eventFamily: 'PROJECT_MEMBERSHIP',
+          eventType: 'PROJECT_MEMBER_ADD',
+          surface: 'HTTP',
+          operation: 'project.member.add',
+          outcomeCode: 'SUCCESS',
+          decisionCode: 'ALLOW',
+          reasonCode: 'AUTHENTICATED_SUBJECT',
+          authoritySources: ['PROJECT_OWNER'],
+          targetType: 'PROJECT',
+          targetId: 'proj-2',
+          actorType: 'DISCORD_USER',
+          principalId: 'discord:owner-2',
+          actorId: 'owner-2',
+          authKind: 'DISCORD',
+          projectId: 'proj-2',
+          payload: { memberUserId: 'someone-else-99', role: 'READER' },
+        });
+
+        const matchedBefore = await auditRepo.findByScope({
+          type: 'SUBJECT',
+          id: 'payload-only-user-42',
+        });
+        assert.strictEqual(matchedBefore.length, 1);
+        assert.strictEqual(matchedBefore[0].projectId, 'proj-1');
+
+        // JSON key names must not create false-positive subject matches
+        const keyNameMatches = await auditRepo.findByScope({
+          type: 'SUBJECT',
+          id: 'memberUserId',
+        });
+        assert.strictEqual(keyNameMatches.length, 0);
+
+        const pseudonymizedCount = await auditService.pseudonymizeSubject('payload-only-user-42');
+        assert.strictEqual(pseudonymizedCount, 1);
+
+        const matchedAfter = await auditRepo.findByScope({
+          type: 'SUBJECT',
+          id: 'payload-only-user-42',
+        });
+        assert.strictEqual(matchedAfter.length, 0);
+
+        const persistedRows = await auditRepo.findThrough(new Date(Date.now() + 60_000));
+        assert.strictEqual(JSON.stringify(persistedRows).includes('payload-only-user-42'), false);
+        assert.ok(persistedRows.every((row) => auditService.verifyIntegrity(row)));
+      } finally {
+        await prisma.$disconnect();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 });

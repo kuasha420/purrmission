@@ -13,39 +13,10 @@ import {
   ButtonStyle,
 } from 'discord.js';
 import type { Services } from '../../domain/services.js';
-import type { ApprovalDecision, AccessRequestContext } from '../../domain/models.js';
+import type { ApprovalDecision } from '../../domain/models.js';
 import { createDiscordPrincipal } from '../../domain/principal.js';
 import type { Repositories } from '../../domain/repositories.js';
 import { logger } from '../../logging/logger.js';
-
-/**
- * Type guard for AccessRequestContext.
- * Validates that the context has the expected shape for field/2FA access requests.
- */
-export function isAccessRequestContext(context: unknown): context is AccessRequestContext {
-  const ctx = context as AccessRequestContext;
-  if (
-    typeof ctx !== 'object' ||
-    ctx === null ||
-    typeof ctx.requesterId !== 'string' ||
-    typeof ctx.description !== 'string' ||
-    typeof ctx.type !== 'string'
-  ) {
-    return false;
-  }
-
-  // Validate type-specific fields
-  if (ctx.type === 'FIELD_ACCESS') {
-    // FIELD_ACCESS requires a non-empty fieldName
-    return typeof ctx.fieldName === 'string' && ctx.fieldName.trim().length > 0;
-  }
-
-  if (ctx.type === 'TOTP_ACCESS' || ctx.type === 'SECRET_ACCESS') {
-    return true;
-  }
-
-  return false;
-}
 
 /**
  * Parse the custom ID to extract action and request ID.
@@ -80,7 +51,7 @@ export async function handleApprovalButton(
   interaction: ButtonInteraction,
   services: Services,
   _repositories: Repositories,
-  discordClient: Client
+  _discordClient: Client
 ): Promise<void> {
   const parsed = parseCustomId(interaction.customId);
   if (!parsed) {
@@ -181,24 +152,6 @@ export async function handleApprovalButton(
     // Approval records a decision and may mint an immutable grant. It is never reveal authority.
     // Requester redemption must occur through a separate authenticated, grant-consuming POST use
     // case (#122/#128); until that exists, the Discord decision path deliberately fails closed.
-
-    // If denied, notify the requester via DM
-    if (action === 'DENY') {
-      const context = request.context;
-      if (isAccessRequestContext(context)) {
-        try {
-          const user = await discordClient.users.fetch(context.requesterId);
-          const dm = await user.createDM();
-          await dm.send('❌ Your access request was denied by a guardian.');
-        } catch (dmError) {
-          logger.warn('Failed to send denial DM to requester', {
-            requestId,
-            error: dmError,
-          });
-        }
-      }
-    }
-
     logger.info('Approval button processed', { requestId, action, userId });
   } catch (error) {
     logger.error('Failed to process approval button', { requestId, error });
@@ -208,24 +161,6 @@ export async function handleApprovalButton(
       ephemeral: true,
     });
   }
-}
-
-/**
- * Create the approval message components (buttons).
- */
-export function createApprovalButtons(requestId: string): ActionRowBuilder<ButtonBuilder> {
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`purrmission:approve:${requestId}`)
-      .setLabel('Approve')
-      .setStyle(ButtonStyle.Success)
-      .setEmoji('✅'),
-    new ButtonBuilder()
-      .setCustomId(`purrmission:deny:${requestId}`)
-      .setLabel('Deny')
-      .setStyle(ButtonStyle.Danger)
-      .setEmoji('❌')
-  );
 }
 
 /**
@@ -246,62 +181,6 @@ export function createApprovalEmbed(
       inline: false,
     })
     .setTimestamp();
-
-  if (expiresAt) {
-    embed.addFields({
-      name: 'Expires',
-      value: `<t:${Math.floor(expiresAt.getTime() / 1000)}:R>`,
-      inline: true,
-    });
-  }
-
-  return embed;
-}
-
-/**
- * Create an embed for a field/2FA access request.
- */
-export function createAccessRequestEmbed(
-  resourceName: string,
-  context: AccessRequestContext,
-  expiresAt: Date | null
-): EmbedBuilder {
-  let typeLabel = '';
-  let description = '';
-
-  switch (context.type) {
-    case 'FIELD_ACCESS':
-      typeLabel = '📝 Field Access';
-      description = `<@${context.requesterId}> is requesting access to field **${context.fieldName}** on **${resourceName}**.`;
-      break;
-    case 'TOTP_ACCESS':
-      typeLabel = '🔑 2FA Code Access';
-      description = `<@${context.requesterId}> is requesting the linked 2FA code for **${resourceName}**.`;
-      break;
-    case 'SECRET_ACCESS':
-      typeLabel = '🔐 Secrets Access';
-      description = `<@${context.requesterId}> is requesting access to **all secrets** on **${resourceName}**.`;
-      break;
-  }
-
-  const embed = new EmbedBuilder()
-    .setTitle(`🔐 ${typeLabel} Request`)
-    .setDescription(description)
-    .setColor(0xffa500) // Orange for pending
-    .addFields({
-      name: 'Requester',
-      value: `<@${context.requesterId}>`,
-      inline: true,
-    })
-    .setTimestamp();
-
-  if (context.description) {
-    embed.addFields({
-      name: 'Reason',
-      value: context.description,
-      inline: false,
-    });
-  }
 
   if (expiresAt) {
     embed.addFields({

@@ -244,13 +244,6 @@ export interface DecisionResult {
 
   /** The issued approval grant if approved */
   grant?: ApprovalGrant;
-
-  /** Action to take after recording the decision */
-  action?: {
-    type: 'CALL_CALLBACK_URL';
-    url: string;
-    status: ApprovalStatus;
-  };
 }
 
 /**
@@ -644,12 +637,7 @@ export interface CreateEnvironmentInput {
   resourceId?: string;
 }
 
-export class ResourceNotFoundError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ResourceNotFoundError';
-  }
-}
+export { ResourceNotFoundError } from './errors.js';
 
 // ----------------------------------------------------
 // Project Members
