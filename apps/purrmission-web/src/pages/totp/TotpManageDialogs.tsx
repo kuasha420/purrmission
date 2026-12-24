@@ -40,9 +40,13 @@ export function TotpManageDialogs({
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
-    if (!editOpen || !account) return;
-    setEditName(account.accountName);
-    setEditIssuer(account.issuer ?? '');
+    if (editOpen && account) {
+      setEditName(account.accountName);
+      setEditIssuer(account.issuer ?? '');
+    } else {
+      setEditName('');
+      setEditIssuer('');
+    }
     setEditError(null);
     setEditDirtyWarning(false);
   }, [editOpen, account]);

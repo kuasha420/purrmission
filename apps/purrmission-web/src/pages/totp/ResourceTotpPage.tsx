@@ -94,8 +94,14 @@ export function ResourceTotpPage() {
     return () => {
       controller.abort();
       setRevealedCode(null);
+      setRequestOpen(false);
+      setCreatedRequest(null);
+      setRequestError(null);
+      setUnlinkOpen(false);
+      closeLinkDialog();
+      closeDelegationDialog();
     };
-  }, [loadResourceTotp]);
+  }, [loadResourceTotp, closeLinkDialog, closeDelegationDialog]);
 
   // Auto-wipe revealed code on 401/logout.
   useEffect(() => {

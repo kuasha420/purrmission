@@ -86,8 +86,19 @@ export function TotpAccountDetailPage() {
     return () => {
       controller.abort();
       clearEphemeralSecrets();
+      closeRecoveryDialog();
+      closeConsentDialog();
+      closeEditDialog();
+      closeDeleteDialog();
     };
-  }, [loadAccount, clearEphemeralSecrets]);
+  }, [
+    loadAccount,
+    clearEphemeralSecrets,
+    closeRecoveryDialog,
+    closeConsentDialog,
+    closeEditDialog,
+    closeDeleteDialog,
+  ]);
 
   // Wipe revealed TOTP codes immediately on 401 or logout.
   useEffect(() => {

@@ -39,13 +39,12 @@ export function TotpRecoveryDialog({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
     setRecoveryConfirmed(false);
     setRecoveryError(null);
     setRecoveryNeedsRecentAuth(false);
     setRevealedRecoveryKey(null);
     setRecoverySecondsLeft(0);
-  }, [open]);
+  }, [open, accountId]);
 
   // Clear revealed recovery key on unmount.
   useEffect(() => {

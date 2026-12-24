@@ -45,7 +45,6 @@ export function TotpLinkConsentDialog({
   const [createdConsent, setCreatedConsent] = useState<TotpLinkConsentDTO | null>(null);
 
   useEffect(() => {
-    if (!open) return;
     setConsentResourceId('');
     setConsentOwnerId(defaultOwnerId);
     setAllowDelegation(false);
@@ -54,7 +53,7 @@ export function TotpLinkConsentDialog({
     setMaxGrantTtl('300');
     setConsentError(null);
     setCreatedConsent(null);
-  }, [open, defaultOwnerId]);
+  }, [open, accountId, defaultOwnerId]);
 
   const handleClose = () => {
     setCreatedConsent(null);
