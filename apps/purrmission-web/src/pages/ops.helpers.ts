@@ -10,6 +10,7 @@ import {
   hasExactCapability,
   isApprovalAvailable,
 } from '../auth/capabilities.js';
+import { formatTimestamp as formatTimestampWithOptions } from '../utils/format.js';
 
 export const SECRET_REVEAL_TTL_MS = 30_000;
 export const CLIPBOARD_EXPOSURE_WARNING =
@@ -385,16 +386,7 @@ export function hasCapabilityOrOmittedFallback(
 // ---------------------------------------------------------------------------
 
 export function formatTimestamp(value: string | null | undefined): string {
-  if (!value) return 'Never';
-  const parsed = Date.parse(value);
-  if (Number.isNaN(parsed)) return value;
-  return new Date(parsed).toLocaleString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatTimestampWithOptions(value, { emptyLabel: 'Never', includeSeconds: false });
 }
 
 export function formatCountdown(expiresAt: string, nowMs: number = Date.now()): string {

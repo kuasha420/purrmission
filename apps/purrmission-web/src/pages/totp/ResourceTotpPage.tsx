@@ -3,31 +3,24 @@ import type { FormEvent, MouseEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { isApiError } from '../../api/client.js';
 import {
-  TOTP_AUDIENCE_OPTIONS,
-  TOTP_AUTH_FAMILY_OPTIONS,
-  createResourceTotpDelegationConsent,
   formatTimestamp,
   getResourceTotp,
-  linkResourceTotp,
-  listPersonalTotpAccounts,
   requestResourceTotpAccess,
   revealResourceTotpCode,
   unlinkResourceTotp,
 } from '../../api/vault.api.js';
-import type {
-  CreatedAccessRequestDTO,
-  PersonalTOTPMetadataDTO,
-  ResourceTotpStateDTO,
-  TotpDelegationConsentDTO,
-} from '../../api/vault.api.js';
+import type { CreatedAccessRequestDTO, ResourceTotpStateDTO } from '../../api/vault.api.js';
 import { useAuth } from '../../auth/AuthContext.js';
 import { evaluateCapabilityGate, hasExactCapability } from '../../auth/capabilities.js';
 import { CapabilityGate } from '../../auth/CapabilityGate.js';
 import { ConfirmDialog, ModalDialog } from '../../components/primitives/ModalDialog.js';
 import { useToast } from '../../components/primitives/ToastRegion.js';
 import { useViewTransition } from '../../components/primitives/useViewTransition.js';
+import { ResourceTotpDelegationDialog } from './ResourceTotpDelegationDialog.js';
+import { ResourceTotpLinkDialog } from './ResourceTotpLinkDialog.js';
 import { TotpCodeRing } from './TotpCodeRing.js';
 import { TOTP_PERIOD_SECONDS, resolveTotpExpiryMs } from './totpTimer.js';
+import { useDialogState } from './useDialogState.js';
 import shared from '../vaultShared.module.css';
 import styles from './totp.module.css';
 
@@ -60,26 +53,11 @@ export function ResourceTotpPage() {
   const [requestError, setRequestError] = useState<string | null>(null);
   const [createdRequest, setCreatedRequest] = useState<CreatedAccessRequestDTO | null>(null);
 
-  // Link TOTP dialog
-  const [linkOpen, setLinkOpen] = useState(false);
-  const [personalAccounts, setPersonalAccounts] = useState<readonly PersonalTOTPMetadataDTO[]>([]);
-  const [linkTotpAccountId, setLinkTotpAccountId] = useState('');
-  const [linkConsentId, setLinkConsentId] = useState('');
-  const [linking, setLinking] = useState(false);
-  const [linkError, setLinkError] = useState<string | null>(null);
-
-  // Unlink confirmation dialog
+  // Modal dialog open states
+  const [linkOpen, openLinkDialog, closeLinkDialog] = useDialogState();
   const [unlinkOpen, setUnlinkOpen] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
-
-  // Delegation consent dialog
-  const [delegationOpen, setDelegationOpen] = useState(false);
-  const [delegationRequesterId, setDelegationRequesterId] = useState('');
-  const [delegationAuthFamily, setDelegationAuthFamily] = useState<string>('WEB');
-  const [delegationAudience, setDelegationAudience] = useState<string>('purrmission-web');
-  const [creatingDelegation, setCreatingDelegation] = useState(false);
-  const [delegationError, setDelegationError] = useState<string | null>(null);
-  const [createdDelegation, setCreatedDelegation] = useState<TotpDelegationConsentDTO | null>(null);
+  const [delegationOpen, openDelegationDialog, closeDelegationDialog] = useDialogState();
 
   const loadResourceTotp = useCallback(
     async (signal?: AbortSignal) => {
@@ -194,49 +172,6 @@ export function ResourceTotpPage() {
     }
   };
 
-  const openLinkDialog = async () => {
-    setLinkTotpAccountId('');
-    setLinkConsentId('');
-    setLinkError(null);
-    setLinkOpen(true);
-    try {
-      const page = await listPersonalTotpAccounts(api, { limit: 100 });
-      setPersonalAccounts(page.items);
-    } catch {
-      setPersonalAccounts([]);
-    }
-  };
-
-  const handleLinkSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!resourceId) return;
-    setLinkError(null);
-
-    if (!linkTotpAccountId.trim() || !linkConsentId.trim()) {
-      setLinkError('Both personal TOTP account ID and one-time link consent ID are required.');
-      return;
-    }
-
-    setLinking(true);
-    try {
-      await linkResourceTotp(api, resourceId, {
-        totpAccountId: linkTotpAccountId.trim(),
-        consentId: linkConsentId.trim(),
-      });
-      setLinkOpen(false);
-      notify({
-        message: 'Linked personal TOTP account to this resource.',
-        tone: 'approved',
-        durationMs: 4500,
-      });
-      void loadResourceTotp();
-    } catch (error: unknown) {
-      setLinkError(isApiError(error) ? error.message : 'Unable to link TOTP account.');
-    } finally {
-      setLinking(false);
-    }
-  };
-
   const handleUnlinkConfirm = async () => {
     if (!resourceId) return;
     setUnlinking(true);
@@ -259,56 +194,6 @@ export function ResourceTotpPage() {
       });
     } finally {
       setUnlinking(false);
-    }
-  };
-
-  const handleCreateDelegationConsent = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!resourceId) return;
-    setDelegationError(null);
-
-    if (!delegationRequesterId.trim()) {
-      setDelegationError('Requester Discord user ID is required.');
-      return;
-    }
-
-    setCreatingDelegation(true);
-    try {
-      const consent = await createResourceTotpDelegationConsent(api, resourceId, {
-        requesterId: delegationRequesterId.trim(),
-        operation: 'totp.code.read',
-        authFamily: delegationAuthFamily,
-        audience: delegationAudience,
-      });
-      setCreatedDelegation(consent);
-      notify({
-        message: 'Created short-lived delegation consent.',
-        tone: 'approved',
-        durationMs: 4500,
-      });
-    } catch (error: unknown) {
-      setDelegationError(
-        isApiError(error) ? error.message : 'Unable to create delegation consent.'
-      );
-    } finally {
-      setCreatingDelegation(false);
-    }
-  };
-
-  const handleCopyText = async (value: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      notify({
-        message: `Copied ${label} to clipboard.`,
-        tone: 'neutral',
-        durationMs: 4000,
-      });
-    } catch {
-      notify({
-        message: `Clipboard access was blocked. Copy the ${label} manually.`,
-        tone: 'denied',
-        durationMs: 4000,
-      });
     }
   };
 
@@ -356,11 +241,7 @@ export function ResourceTotpPage() {
         <div className={shared.headerActions}>
           {state && !state.linked ? (
             <CapabilityGate summary={capabilities} capability="totp.link.manage">
-              <button
-                type="button"
-                className={shared.buttonPrimary}
-                onClick={() => void openLinkDialog()}
-              >
+              <button type="button" className={shared.buttonPrimary} onClick={openLinkDialog}>
                 Link personal TOTP
               </button>
             </CapabilityGate>
@@ -584,14 +465,7 @@ export function ResourceTotpPage() {
                 <button
                   type="button"
                   className={shared.buttonSecondary}
-                  onClick={() => {
-                    setDelegationRequesterId('');
-                    setDelegationAuthFamily('WEB');
-                    setDelegationAudience('purrmission-web');
-                    setDelegationError(null);
-                    setCreatedDelegation(null);
-                    setDelegationOpen(true);
-                  }}
+                  onClick={openDelegationDialog}
                 >
                   Create delegation consent
                 </button>
@@ -712,113 +586,12 @@ export function ResourceTotpPage() {
         )}
       </ModalDialog>
 
-      {/* Owner Link Personal TOTP Dialog */}
-      <ModalDialog
+      <ResourceTotpLinkDialog
         open={linkOpen}
-        title="Link personal TOTP account"
-        closedBy="closerequest"
-        onClose={() => {
-          setLinkOpen(false);
-          setLinkError(null);
-        }}
-        footer={
-          <>
-            <button
-              type="button"
-              className={shared.buttonSecondary}
-              disabled={linking}
-              onClick={() => setLinkOpen(false)}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              form="link-resource-totp-form"
-              className={shared.buttonPrimary}
-              disabled={linking}
-            >
-              {linking ? 'Linking...' : 'Link authenticator'}
-            </button>
-          </>
-        }
-      >
-        <form id="link-resource-totp-form" className={shared.form} onSubmit={handleLinkSubmit}>
-          <p className={shared.hint}>
-            Provide the personal TOTP account ID and the one-time link consent ID created by the
-            account custody owner.
-          </p>
-
-          {personalAccounts.length > 0 ? (
-            <div className={shared.field}>
-              <label htmlFor="link-select-personal-totp" className={shared.label}>
-                Select from your personal TOTP accounts (optional)
-              </label>
-              <select
-                id="link-select-personal-totp"
-                className={shared.select}
-                value={
-                  personalAccounts.some((acc) => acc.id === linkTotpAccountId)
-                    ? linkTotpAccountId
-                    : ''
-                }
-                onChange={(event) => {
-                  if (event.target.value) {
-                    setLinkTotpAccountId(event.target.value);
-                  }
-                }}
-              >
-                <option value="">Choose an account or paste a UUID below</option>
-                {personalAccounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.accountName}
-                    {acc.issuer ? ` (${acc.issuer})` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : null}
-
-          <div className={shared.field}>
-            <label htmlFor="link-totp-account-id" className={shared.label}>
-              TOTP account ID
-            </label>
-            <input
-              id="link-totp-account-id"
-              type="text"
-              required
-              autoComplete="off"
-              spellCheck={false}
-              className={`${shared.input} ${shared.mono}`}
-              placeholder="Personal TOTP account UUID"
-              value={linkTotpAccountId}
-              onChange={(event) => setLinkTotpAccountId(event.target.value)}
-            />
-          </div>
-
-          <div className={shared.field}>
-            <label htmlFor="link-totp-consent-id" className={shared.label}>
-              One-time link consent ID
-            </label>
-            <input
-              id="link-totp-consent-id"
-              type="text"
-              required
-              autoComplete="off"
-              spellCheck={false}
-              className={`${shared.input} ${shared.mono}`}
-              placeholder="Link consent UUID"
-              value={linkConsentId}
-              onChange={(event) => setLinkConsentId(event.target.value)}
-            />
-          </div>
-
-          {linkError ? (
-            <div className={`${shared.inlineAlert} ${shared.inlineAlertError}`} role="alert">
-              {linkError}
-            </div>
-          ) : null}
-        </form>
-      </ModalDialog>
+        resourceId={resourceId}
+        onClose={closeLinkDialog}
+        onLinked={() => void loadResourceTotp()}
+      />
 
       {/* Unlink Confirmation Dialog */}
       <ConfirmDialog
@@ -831,144 +604,11 @@ export function ResourceTotpPage() {
         onCancel={() => setUnlinkOpen(false)}
       />
 
-      {/* Create Delegation Consent Dialog */}
-      <ModalDialog
+      <ResourceTotpDelegationDialog
         open={delegationOpen}
-        title="Create delegation consent"
-        closedBy="closerequest"
-        onClose={() => {
-          setDelegationOpen(false);
-          setCreatedDelegation(null);
-          setDelegationError(null);
-        }}
-        footer={
-          createdDelegation ? (
-            <button
-              type="button"
-              className={shared.buttonPrimary}
-              onClick={() => {
-                setDelegationOpen(false);
-                setCreatedDelegation(null);
-              }}
-            >
-              Done
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                className={shared.buttonSecondary}
-                disabled={creatingDelegation}
-                onClick={() => setDelegationOpen(false)}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                form="delegation-consent-form"
-                className={shared.buttonPrimary}
-                disabled={creatingDelegation}
-              >
-                {creatingDelegation ? 'Creating...' : 'Create delegation consent'}
-              </button>
-            </>
-          )
-        }
-      >
-        {createdDelegation ? (
-          <div className={shared.form}>
-            <p className={shared.hint}>
-              Provide this short-lived delegation consent ID to the deciding guardian or approval
-              workflow before it expires.
-            </p>
-            <div className={styles.secretRevealBox}>
-              <span className={shared.definitionTerm}>Delegation consent ID</span>
-              <span className={styles.secretRevealValue}>{createdDelegation.id}</span>
-              <div className={styles.secretRevealFooter}>
-                <span>Expires: {formatTimestamp(createdDelegation.expiresAt)}</span>
-                <button
-                  type="button"
-                  className={`${shared.buttonSecondary} ${shared.buttonCompact}`}
-                  onClick={() => void handleCopyText(createdDelegation.id, 'delegation consent ID')}
-                >
-                  Copy consent ID
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <form
-            id="delegation-consent-form"
-            className={shared.form}
-            onSubmit={handleCreateDelegationConsent}
-          >
-            <p className={shared.hint}>
-              Delegation consent authorizes one upcoming{' '}
-              <span className={shared.mono}>totp.code.read</span> approval grant for the specified
-              requester and surface.
-            </p>
-
-            <div className={shared.field}>
-              <label htmlFor="delegation-requester-id" className={shared.label}>
-                Requester Discord user ID
-              </label>
-              <input
-                id="delegation-requester-id"
-                type="text"
-                required
-                autoComplete="off"
-                spellCheck={false}
-                className={`${shared.input} ${shared.mono}`}
-                placeholder="Discord user snowflake"
-                value={delegationRequesterId}
-                onChange={(event) => setDelegationRequesterId(event.target.value)}
-              />
-            </div>
-
-            <div className={shared.field}>
-              <label htmlFor="delegation-auth-family" className={shared.label}>
-                Authentication family
-              </label>
-              <select
-                id="delegation-auth-family"
-                className={shared.select}
-                value={delegationAuthFamily}
-                onChange={(event) => setDelegationAuthFamily(event.target.value)}
-              >
-                {TOTP_AUTH_FAMILY_OPTIONS.map((family) => (
-                  <option key={family} value={family}>
-                    {family}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className={shared.field}>
-              <label htmlFor="delegation-audience" className={shared.label}>
-                Audience
-              </label>
-              <select
-                id="delegation-audience"
-                className={shared.select}
-                value={delegationAudience}
-                onChange={(event) => setDelegationAudience(event.target.value)}
-              >
-                {TOTP_AUDIENCE_OPTIONS.map((audience) => (
-                  <option key={audience} value={audience}>
-                    {audience}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {delegationError ? (
-              <div className={`${shared.inlineAlert} ${shared.inlineAlertError}`} role="alert">
-                {delegationError}
-              </div>
-            ) : null}
-          </form>
-        )}
-      </ModalDialog>
+        resourceId={resourceId}
+        onClose={closeDelegationDialog}
+      />
     </section>
   );
 }
