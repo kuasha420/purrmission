@@ -676,5 +676,32 @@ describe('TOTP custody boundaries', () => {
     assert.ok(okRes.grant);
     const ttlMs = okRes.grant.expiresAt.getTime() - beforeMs;
     assert.ok(ttlMs > 0 && ttlMs <= 65_000, `Expected TTL <= 65s, got ${ttlMs}ms`);
+
+    // 6. Non-human SERVICE principal named after custody owner's Discord ID MUST NOT skip delegation consent
+    await linkWithPolicy(seedOwnerA, 'JBSWY3DPEHPK3PXP', { allowDelegation: false });
+    const impersonatingService: Principal = {
+      type: 'SERVICE',
+      id: 'svc-impersonator',
+      subjectId: seedOwnerA,
+      authKind: 'SERVICE',
+      audience: 'service',
+      credentialTarget: { type: 'RESOURCE', id: resourceId },
+      scopes: ['request.create'],
+    };
+    const svcReq = await approvalService.createApprovalRequest({
+      resourceId,
+      principal: impersonatingService,
+      action: 'totp.code.read',
+      authFamily: 'SERVICE',
+      audience: 'service',
+    });
+    assert.ok(svcReq.success && svcReq.request);
+    const svcDecision = await approvalService.recordDecision(
+      svcReq.request.id,
+      'APPROVE',
+      createDiscordPrincipal(guardianId)
+    );
+    assert.equal(svcDecision.success, false);
+    assert.equal(await repos.approvalGrants.findByRequestId(svcReq.request.id), null);
   });
 });

@@ -730,5 +730,99 @@ describe('Approval Request V2, Immutable Grants, and Atomic Consumption (Issue #
       assert.equal(created.success, true);
       assert.equal(created.request?.requesterId, 'real-user');
     });
+
+    it('supports shared WEB family in consumeGrant while rejecting PAWTHY_TOKEN cross-family consumption', async () => {
+      const webSession = {
+        type: 'WEB_SESSION' as const,
+        id: 'sess-web-1',
+        subjectId: 'web-user-1',
+        actorDiscordId: 'web-user-1',
+        authKind: 'WEB_SESSION' as const,
+        audience: 'purrmission-web',
+      };
+      const webBearer = {
+        type: 'WEB_BEARER' as const,
+        id: 'wb-1',
+        subjectId: 'web-user-1',
+        actorDiscordId: 'web-user-1',
+        authKind: 'WEB_BEARER' as const,
+        audience: 'purrmission-web',
+        scopes: ['request.create', 'grant.consume'],
+      };
+      const pawthyToken = {
+        type: 'PAWTHY_TOKEN' as const,
+        id: 'paw-1',
+        subjectId: 'web-user-1',
+        actorDiscordId: 'web-user-1',
+        authKind: 'PAWTHY' as const,
+        audience: 'cli',
+        scopes: ['request.create', 'grant.consume'],
+      };
+
+      const req1 = await services.approval.createApprovalRequest({
+        resourceId: 'res-1',
+        principal: webSession,
+        action: 'secret.value.read',
+        targetKey: 'api_key',
+      });
+      assert.ok(req1.success && req1.request);
+      const dec1 = await services.approval.recordDecision(
+        req1.request.id,
+        'APPROVE',
+        createDiscordPrincipal('guardian-1')
+      );
+      assert.ok(dec1.success && dec1.grant);
+      assert.equal(dec1.grant.authFamily, 'WEB');
+
+      // PAWTHY_TOKEN cannot consume a WEB_SESSION grant
+      await assert.rejects(
+        services.approval.consumeGrant(
+          dec1.grant.id,
+          pawthyToken,
+          'secret.value.read',
+          dec1.grant.targetVersion,
+          dec1.grant.policyVersion,
+          { requiredAuthFamily: 'PAWTHY_CLI', requiredAudience: 'cli' }
+        ),
+        /Principal mismatch/i
+      );
+
+      // Child WEB_BEARER with grant.consume scope CAN consume the WEB_SESSION grant
+      const consumedByBearer = await services.approval.consumeGrant(
+        dec1.grant.id,
+        webBearer,
+        'secret.value.read',
+        dec1.grant.targetVersion,
+        dec1.grant.policyVersion,
+        { requiredAuthFamily: 'WEB', requiredAudience: 'purrmission-web' }
+      );
+      assert.equal(consumedByBearer.id, dec1.grant.id);
+
+      // Unscoped WEB_SESSION can also consume a grant minted for its WEB family
+      const req2 = await services.approval.createApprovalRequest({
+        resourceId: 'res-1',
+        principal: webBearer,
+        action: 'secret.value.read',
+        targetKey: 'api_key',
+        idempotencyKey: 'web-idem-2',
+      });
+      assert.ok(req2.success && req2.request);
+      const dec2 = await services.approval.recordDecision(
+        req2.request.id,
+        'APPROVE',
+        createDiscordPrincipal('guardian-1')
+      );
+      assert.ok(dec2.success && dec2.grant);
+
+      const consumedBySession = await services.approval.consumeGrant(
+        dec2.grant.id,
+        webSession,
+        'secret.value.read',
+        dec2.grant.targetVersion,
+        dec2.grant.policyVersion,
+        { requiredAuthFamily: 'WEB', requiredAudience: 'purrmission-web' }
+      );
+      assert.equal(consumedBySession.id, dec2.grant.id);
+    });
   });
 });

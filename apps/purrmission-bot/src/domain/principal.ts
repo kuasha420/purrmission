@@ -15,7 +15,9 @@ export const WEB_BEARER_AUDIENCE = 'purrmission-web' as const;
 /**
  * Returns true when the principal type represents a human Discord-backed identity.
  */
-export function isHumanPrincipalType(type: PrincipalType): boolean {
+export function isHumanPrincipalType(
+  type: string
+): type is Extract<PrincipalType, 'DISCORD_USER' | 'WEB_SESSION' | 'WEB_BEARER' | 'PAWTHY_TOKEN'> {
   return (
     type === 'DISCORD_USER' ||
     type === 'WEB_SESSION' ||

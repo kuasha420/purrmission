@@ -43,7 +43,12 @@ import {
   DomainAuthorizationError,
 } from './errors.js';
 import { getEffectiveGuardians, hasCapability } from './policy.js';
-import { authFamilyForPrincipal, createDiscordPrincipal, validatePrincipal } from './principal.js';
+import {
+  authFamilyForPrincipal,
+  createDiscordPrincipal,
+  isHumanPrincipalType,
+  validatePrincipal,
+} from './principal.js';
 import { generateTOTPCode } from './totp.js';
 import { encryptValue } from '../infra/crypto.js';
 import {
@@ -744,7 +749,10 @@ export class ApprovalService {
               );
             }
 
-            if (accountMetadata.ownerDiscordUserId !== request.requesterId) {
+            const isCustodyOwnerRequest =
+              isHumanPrincipalType(request.requesterType) &&
+              accountMetadata.ownerDiscordUserId === request.requesterId;
+            if (!isCustodyOwnerRequest) {
               // Delegated TOTP access: link envelope policy and consent consumption are MANDATORY
               const linkEnvelope = validateTOTPLinkEnvelope(resource.totpDelegationEnvelope);
               if (
@@ -1291,11 +1299,19 @@ export class ApprovalService {
       throw new AccessDeniedError('Approval grant has expired.');
     }
 
-    // Revalidate requester
+    // Revalidate requester (WEB_SESSION and child WEB_BEARER share the WEB authFamily per KB §6.9)
+    const isWebGrantType = (value: string): boolean =>
+      value === 'WEB_SESSION' || value === 'WEB_BEARER';
+    const isWebFamilyPair =
+      grant.authFamily === 'WEB' &&
+      isWebGrantType(grant.requesterType) &&
+      isWebGrantType(grant.authKind) &&
+      isWebGrantType(principal.type) &&
+      isWebGrantType(principal.authKind);
     if (
       grant.requesterId !== principal.subjectId ||
-      grant.requesterType !== principal.type ||
-      grant.authKind !== principal.authKind
+      ((grant.requesterType !== principal.type || grant.authKind !== principal.authKind) &&
+        !isWebFamilyPair)
     ) {
       throw new AccessDeniedError('Principal mismatch on approval grant.');
     }
@@ -1304,7 +1320,7 @@ export class ApprovalService {
       if (!principal.scopes.includes('grant.consume')) {
         throw new AccessDeniedError('Credential lacks grant.consume capability scope.');
       }
-    } else if (principal.type !== 'DISCORD_USER') {
+    } else if (principal.type !== 'DISCORD_USER' && principal.type !== 'WEB_SESSION') {
       throw new AccessDeniedError('Credential lacks grant.consume capability scope.');
     }
 
