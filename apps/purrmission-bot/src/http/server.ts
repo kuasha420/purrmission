@@ -17,6 +17,7 @@ import {
 import { DomainError, ForbiddenError, NotFoundError } from '../domain/ports.js';
 import { ResourceNotFoundError } from '../domain/errors.js';
 import type { Capability, Principal } from '../domain/models.js';
+import type { RequestMetadataDTO } from '../domain/metadata_queries.js';
 import { createDiscordPrincipal } from '../domain/principal.js';
 import type { Services } from '../domain/services.js';
 import { logger } from '../logging/logger.js';
@@ -48,7 +49,7 @@ export interface HttpServerDeps {
 const createRequestSchema = z.object({
   resourceId: z.string().min(1, 'resourceId is required'),
   apiKey: z.string().min(1, 'apiKey is required'),
-  action: z.string().min(1).optional().default('secret.value.read'),
+  action: z.enum(['secret.value.read', 'totp.code.read']).optional().default('secret.value.read'),
   targetKey: z.string().nullable().optional(),
   context: z.record(z.unknown()).optional().default({}),
   callbackUrl: z
@@ -66,6 +67,29 @@ const createRequestSchema = z.object({
   expiresInMs: z.number().positive().optional(),
   reason: z.string().max(500).optional(),
 });
+
+const createBearerRequestSchema = z
+  .object({
+    resourceId: z.string().uuid(),
+    action: z.enum(['secret.value.read', 'totp.code.read']),
+    targetKey: z.string().trim().min(1).max(250).nullable().optional(),
+    canonicalKeys: z.array(z.string().trim().min(1).max(250)).min(1).max(100).optional(),
+    reason: z.string().max(500).optional(),
+    idempotencyKey: z.string().min(1).max(128).optional(),
+    expiresInMs: z.number().positive().optional(),
+  })
+  .strict();
+
+const ListRequestsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    cursor: z.string().min(1).max(512).optional(),
+    filter: z.string().max(128).optional(),
+    status: z.enum(['PENDING', 'APPROVED', 'DENIED', 'EXPIRED', 'CANCELLED']).optional(),
+    resourceId: z.string().uuid().optional(),
+    scope: z.enum(['all', 'own', 'queue']).optional().default('all'),
+  })
+  .strict();
 
 type CreateRequestBody = z.infer<typeof createRequestSchema>;
 
@@ -164,10 +188,21 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
   // Approval Requests
   // ---------------------------------------------------------------------------
 
-  // Create approval request endpoint
+  // Create approval request endpoint (Bearer or RESOURCE_API_KEY; never both)
   server.post<{ Body: CreateRequestBody }>('/api/requests', async (request, reply) => {
-    // Check for raw callbackUrl / channelId before safeParse to provide clear error message
     const rawBody = (request.body || {}) as Record<string, unknown>;
+    const hasAuthHeader = request.headers.authorization !== undefined;
+    const hasApiKey = rawBody.apiKey !== undefined;
+
+    // Reject ambiguous dual authentication (KB §7.2)
+    if (hasAuthHeader && hasApiKey) {
+      return reply.header('Cache-Control', 'no-store').status(401).send({
+        error: 'AMBIGUOUS_AUTHENTICATION',
+        message: 'Cannot supply both Authorization header and body.apiKey.',
+      });
+    }
+
+    // Check for raw callbackUrl / channelId before safeParse to provide clear error message
     if (rawBody.callbackUrl !== undefined) {
       return reply.status(400).send({
         error: 'validation_error',
@@ -182,7 +217,84 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       });
     }
 
-    // Validate request body
+    // Authenticated Bearer path (PAWTHY_TOKEN, audience: 'cli')
+    if (hasAuthHeader) {
+      await authenticate(request, reply);
+      const parseResult = createBearerRequestSchema.safeParse(request.body);
+      if (!parseResult.success) {
+        logger.warn('Invalid Bearer request body', {
+          errors: parseResult.error.flatten(),
+        });
+        return reply.status(400).send({
+          error: 'validation_error',
+          details: parseResult.error.flatten(),
+        });
+      }
+
+      const body = parseResult.data;
+      const principal = extractPrincipal(request, request.user.id);
+
+      // Enforce safe visibility BEFORE target resolution (anti-enumeration, KB §6.9)
+      const viewDecision = await services.resource.evaluateCapability(principal, 'resource.view', {
+        resourceId: body.resourceId,
+      });
+      if (!viewDecision.allowed) {
+        return reply.header('Cache-Control', 'no-store').status(404).send({
+          error: 'not_found',
+          message: 'Resource not found',
+        });
+      }
+
+      const hasExplicitSecretKeys =
+        (Array.isArray(body.canonicalKeys) && body.canonicalKeys.length > 0) ||
+        (typeof body.targetKey === 'string' && body.targetKey.trim().length > 0);
+      if (body.action === 'secret.value.read' && !hasExplicitSecretKeys) {
+        return reply.status(400).send({
+          error: 'validation_error',
+          message: 'Secret approval requests require targetKey or canonicalKeys.',
+        });
+      }
+
+      const result = await services.ports.createApprovalRequest(
+        principal,
+        body.resourceId,
+        body.action,
+        body.targetKey ?? null,
+        {
+          canonicalKeys: body.canonicalKeys,
+          reason: body.reason,
+          idempotencyKey: body.idempotencyKey,
+          expiresInMs: body.expiresInMs,
+          authFamily: 'PAWTHY_CLI',
+          audience: principal.audience ?? 'cli',
+        },
+        request.correlationId
+      );
+
+      if (!result.success || !result.request) {
+        logger.error('Failed to create Bearer approval request', {
+          error: result.error,
+        });
+        return reply.status(400).send({
+          error: result.error ?? 'Failed to create approval request',
+        });
+      }
+      const approvalRequest = result.request;
+
+      logger.info('Approval request created via Bearer API', {
+        requestId: approvalRequest.id,
+        resourceId: body.resourceId,
+      });
+
+      return reply.header('Cache-Control', 'no-store').status(201).send({
+        requestId: approvalRequest.id,
+        status: approvalRequest.status,
+        resourceId: body.resourceId,
+        expiresAt: approvalRequest.expiresAt.toISOString(),
+      });
+    }
+
+    // Validate RESOURCE_API_KEY request body
     const parseResult = createRequestSchema.safeParse(request.body);
     if (!parseResult.success) {
       logger.warn('Invalid request body', {
@@ -253,6 +365,45 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       expiresAt: approvalRequest.expiresAt.toISOString(),
     });
   });
+
+  // Subject-aware list approval requests endpoint (KB §10.5)
+  server.get<{ Querystring: z.infer<typeof ListRequestsQuerySchema> }>(
+    '/api/requests',
+    {
+      preHandler: [authenticate],
+      schema: {
+        querystring: ListRequestsQuerySchema,
+      },
+    },
+    async (request, reply) => {
+      const { limit, cursor, filter, status, resourceId, scope } = request.query;
+      const principal = extractPrincipal(request, request.user.id);
+
+      const page = await services.metadata.listRequests(principal, {
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor !== undefined ? { cursor } : {}),
+        ...(filter !== undefined ? { filter } : {}),
+      });
+
+      const hasAllowedCapability = (item: RequestMetadataDTO, capability: Capability): boolean =>
+        item.capabilities.decisions.some(
+          (decision) => decision.capability === capability && decision.allowed
+        );
+
+      const items = page.items.filter((item) => {
+        if (status && item.status !== status) return false;
+        if (resourceId && item.resourceId !== resourceId) return false;
+        if (scope === 'own' && !hasAllowedCapability(item, 'request.view-own')) return false;
+        if (scope === 'queue' && !hasAllowedCapability(item, 'request.queue.view')) return false;
+        return true;
+      });
+
+      return reply.header('Cache-Control', 'no-store').send({
+        items,
+        nextCursor: page.nextCursor,
+      });
+    }
+  );
 
   // Get request status endpoint
   server.get<{ Params: { id: string } }>(
@@ -563,6 +714,9 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     .object({
       keys: z.array(z.string().trim().min(1).max(250)).max(100).optional(),
       grantId: z.string().uuid().optional(),
+      requestApproval: z.boolean().optional(),
+      reason: z.string().max(500).optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
     })
     .strict();
 
@@ -1095,19 +1249,93 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     },
     async (req, rep) => {
       const { projectId, envId } = req.params as z.infer<typeof EnvironmentParamsSchema>;
-      const { keys, grantId } = (req.body || {}) as z.infer<typeof RevealSecretsSchema>;
+      const { keys, grantId, requestApproval, reason, idempotencyKey } = (req.body ||
+        {}) as z.infer<typeof RevealSecretsSchema>;
       const userId = req.user.id;
       const principal = extractPrincipal(req, userId);
 
-      const secrets = await services.ports.revealSecrets(
-        principal,
-        projectId,
-        envId,
-        { keys, grantId },
-        req.correlationId
-      );
+      try {
+        const secrets = await services.ports.revealSecrets(
+          principal,
+          projectId,
+          envId,
+          { keys, grantId },
+          req.correlationId
+        );
 
-      return rep.header('Cache-Control', 'no-store').send({ secrets });
+        return rep.header('Cache-Control', 'no-store').send({ secrets });
+      } catch (err) {
+        if (grantId || !(err instanceof ForbiddenError || err instanceof NotFoundError)) {
+          throw err;
+        }
+
+        const env = await services.project.getEnvironmentById(projectId, envId);
+        if (!env || !env.resourceId) {
+          throw err;
+        }
+
+        const resourceId = env.resourceId;
+        const [projectView, resourceView] = await Promise.all([
+          services.resource.evaluateCapability(principal, 'project.view', { projectId }),
+          services.resource.evaluateCapability(principal, 'resource.view', {
+            projectId,
+            resourceId,
+          }),
+        ]);
+        if (!projectView.allowed && !resourceView.allowed) {
+          throw new NotFoundError('Project not found');
+        }
+
+        const canCreateRequest = (
+          await services.resource.evaluateCapability(principal, 'request.create', { resourceId })
+        ).allowed;
+
+        if (requestApproval === true && keys && keys.length > 0 && canCreateRequest) {
+          const result = await services.ports.createApprovalRequest(
+            principal,
+            resourceId,
+            'secret.value.read',
+            null,
+            {
+              canonicalKeys: keys,
+              authFamily: 'PAWTHY_CLI',
+              audience: principal.audience ?? 'cli',
+              reason,
+              idempotencyKey,
+              expiresInMs: 15 * 60 * 1000,
+            },
+            req.correlationId
+          );
+
+          if (!result.success || !result.request) {
+            return rep
+              .header('Cache-Control', 'no-store')
+              .status(400)
+              .send({
+                error: 'bad_request',
+                message: result.error ?? 'Failed to create approval request',
+              });
+          }
+
+          return rep.header('Cache-Control', 'no-store').status(202).send({
+            status: 'PENDING',
+            requestId: result.request.id,
+            expiresAt: result.request.expiresAt.toISOString(),
+            keys: result.request.canonicalKeySet,
+          });
+        }
+
+        return rep
+          .header('Cache-Control', 'no-store')
+          .status(403)
+          .send({
+            error: 'INSUFFICIENT_PERMISSIONS',
+            approvalAvailable: Boolean(canCreateRequest),
+            message: keys?.length
+              ? 'Direct secret read denied; resend with requestApproval: true to request a scoped grant.'
+              : 'Direct secret read denied; requesting approval requires explicit keys.',
+          });
+      }
     }
   );
 

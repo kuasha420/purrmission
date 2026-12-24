@@ -32,6 +32,7 @@ import {
   PrismaTOTPRepository,
   type Repositories,
 } from '../domain/repositories.js';
+import { PAWTHY_SCOPES } from '../domain/auth.js';
 import { createServices, type Services } from '../domain/services.js';
 import { createHttpServer } from '../http/server.js';
 import { AuditService, buildOutboxEvent } from '../domain/audit.js';
@@ -523,7 +524,7 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
           envCreate: 404,
           secretMeta: 403,
           secretWrite: 404,
-          secretReveal: 404,
+          secretReveal: 403,
         },
         {
           role: 'Requester',
@@ -2073,6 +2074,288 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         headers: { authorization: `Bearer ${ownerCliToken}` },
       });
       assert.equal(afterRevoke.statusCode, 401);
+    });
+
+    it('enforces subject-aware GET /api/requests, Bearer POST /api/requests, and Guardian 202 -> approve -> 200 -> replay 403 flow', async () => {
+      const flowOwner = 'wave-c-owner-124';
+      const flowGuardian = 'wave-c-guardian-124';
+      const flowRequester = 'wave-c-requester-124';
+      const flowOutsider = 'wave-c-outsider-124';
+
+      const ownerToken = 'paw_wave_c_owner_token_0001';
+      const guardianDefaultToken = 'paw_wave_c_guardian_default_0001';
+      const guardianQueueToken = 'paw_wave_c_guardian_queue_0001';
+      const requesterToken = 'paw_wave_c_requester_token_0001';
+      const outsiderToken = 'paw_wave_c_outsider_token_0001';
+
+      await seedPawthyToken(ownerToken, flowOwner, [...PAWTHY_SCOPES, 'request.queue.view']);
+      await seedPawthyToken(guardianDefaultToken, flowGuardian, [...PAWTHY_SCOPES]);
+      await seedPawthyToken(guardianQueueToken, flowGuardian, [
+        ...PAWTHY_SCOPES,
+        'request.queue.view',
+      ]);
+      await seedPawthyToken(requesterToken, flowRequester, [...PAWTHY_SCOPES]);
+      await seedPawthyToken(outsiderToken, flowOutsider, [...PAWTHY_SCOPES, 'request.queue.view']);
+
+      const proj = await services.ports.createProject(createDiscordPrincipal(flowOwner), {
+        name: 'Wave C Approval Flow Project',
+        description: 'P1-8 conformance project',
+      });
+      const env = await services.ports.createEnvironment(createDiscordPrincipal(flowOwner), {
+        projectId: proj.id,
+        name: 'Prod',
+        slug: 'prod',
+      });
+      assert.ok(env.resourceId);
+      const resId = env.resourceId;
+
+      await services.ports.setSecrets(createDiscordPrincipal(flowOwner), {
+        projectId: proj.id,
+        envId: env.id,
+        secrets: { API_TOKEN: 'wave-c-secret-val', OTHER_KEY: 'wave-c-other-val' },
+      });
+
+      await repositories.guardians.add({
+        resourceId: resId,
+        discordUserId: flowGuardian,
+        role: 'GUARDIAN',
+      });
+      const mintedKey = await services.resource.mintApiKey(
+        resId,
+        createDiscordPrincipal(flowOwner),
+        'Wave C API Key'
+      );
+
+      // 1. Ambiguous dual authentication (Bearer + body.apiKey) -> 401 AMBIGUOUS_AUTHENTICATION
+      const ambiguousRes = await server.inject({
+        method: 'POST',
+        url: '/api/requests',
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: {
+          resourceId: resId,
+          apiKey: mintedKey.plaintext,
+          action: 'secret.value.read',
+          targetKey: 'API_TOKEN',
+        },
+      });
+      assert.equal(ambiguousRes.statusCode, 401);
+      assert.equal(ambiguousRes.json().error, 'AMBIGUOUS_AUTHENTICATION');
+
+      // 2. Outsider Bearer POST /api/requests -> 404 (anti-enumeration)
+      const outsiderCreateRes = await server.inject({
+        method: 'POST',
+        url: '/api/requests',
+        headers: { authorization: `Bearer ${outsiderToken}` },
+        payload: {
+          resourceId: resId,
+          action: 'secret.value.read',
+          targetKey: 'API_TOKEN',
+        },
+      });
+      assert.equal(outsiderCreateRes.statusCode, 404);
+
+      // 3. Bearer POST /api/requests with forbidden fields or missing keys -> 400
+      const badBearerFields = await server.inject({
+        method: 'POST',
+        url: '/api/requests',
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: {
+          resourceId: resId,
+          action: 'secret.value.read',
+          targetKey: 'API_TOKEN',
+          context: { requesterId: flowOwner },
+        },
+      });
+      assert.equal(badBearerFields.statusCode, 400);
+
+      const missingSecretKeys = await server.inject({
+        method: 'POST',
+        url: '/api/requests',
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: {
+          resourceId: resId,
+          action: 'secret.value.read',
+        },
+      });
+      assert.equal(missingSecretKeys.statusCode, 400);
+
+      // 4. Visible actor (Explicit Guardian) Bearer POST /api/requests -> 201
+      const bearerCreateRes = await server.inject({
+        method: 'POST',
+        url: '/api/requests',
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: {
+          resourceId: resId,
+          action: 'secret.value.read',
+          targetKey: 'OTHER_KEY',
+          reason: 'Need OTHER_KEY via Bearer API',
+        },
+      });
+      assert.equal(bearerCreateRes.statusCode, 201);
+      assert.equal(bearerCreateRes.headers['cache-control'], 'no-store');
+      const bearerCreated = bearerCreateRes.json();
+      assert.equal(bearerCreated.status, 'PENDING');
+      assert.equal(bearerCreated.resourceId, resId);
+      assert.ok(bearerCreated.requestId);
+      assert.ok(bearerCreated.expiresAt);
+
+      // 5. Outsider POST .../secrets/reveal with requestApproval: true -> 404 (never creates request)
+      const outsiderRevealReq = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${proj.id}/environments/${env.id}/secrets/reveal`,
+        headers: { authorization: `Bearer ${outsiderToken}` },
+        payload: { keys: ['API_TOKEN'], requestApproval: true },
+      });
+      assert.equal(outsiderRevealReq.statusCode, 404);
+
+      // 6. Explicit Resource Guardian POST .../secrets/reveal without requestApproval -> 403 approvalAvailable: true
+      const guardianDeniedNoOptIn = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${proj.id}/environments/${env.id}/secrets/reveal`,
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: { keys: ['API_TOKEN'] },
+      });
+      assert.equal(guardianDeniedNoOptIn.statusCode, 403);
+      assert.equal(guardianDeniedNoOptIn.json().error, 'INSUFFICIENT_PERMISSIONS');
+      assert.equal(guardianDeniedNoOptIn.json().approvalAvailable, true);
+
+      // 7. Explicit Resource Guardian with requestApproval: true and NO keys -> 403 approvalAvailable: true
+      const guardianDeniedNoKeys = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${proj.id}/environments/${env.id}/secrets/reveal`,
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: { requestApproval: true },
+      });
+      assert.equal(guardianDeniedNoKeys.statusCode, 403);
+      assert.equal(guardianDeniedNoKeys.json().approvalAvailable, true);
+
+      // 8. Explicit Resource Guardian POST .../secrets/reveal { keys: ['API_TOKEN'], requestApproval: true } -> 202
+      const guardian202 = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${proj.id}/environments/${env.id}/secrets/reveal`,
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: { keys: ['API_TOKEN'], requestApproval: true, reason: 'Deploy hotfix' },
+      });
+      assert.equal(guardian202.statusCode, 202);
+      assert.equal(guardian202.headers['cache-control'], 'no-store');
+      const pendingBody = guardian202.json();
+      assert.equal(pendingBody.status, 'PENDING');
+      assert.ok(pendingBody.requestId);
+      assert.ok(pendingBody.expiresAt);
+      assert.deepEqual(pendingBody.keys, ['API_TOKEN']);
+
+      // Seed a separate request owned by flowRequester to test own vs queue filtering
+      const requesterPrincipal = await services.auth.validateToken(requesterToken, {
+        audience: 'cli',
+      });
+      assert.ok(requesterPrincipal);
+      const reqOwnedByRequester = await services.approval.createApprovalRequest({
+        resourceId: resId,
+        principal: requesterPrincipal,
+        action: 'secret.value.read',
+        targetKey: 'API_TOKEN',
+        authFamily: 'PAWTHY_CLI',
+        audience: 'cli',
+        reason: 'Requester own request',
+      });
+      assert.ok(reqOwnedByRequester.success && reqOwnedByRequester.request);
+
+      // 9. GET /api/requests subject-aware listing & post-authorization filtering
+      const requesterList = await server.inject({
+        method: 'GET',
+        url: '/api/requests',
+        headers: { authorization: `Bearer ${requesterToken}` },
+      });
+      assert.equal(requesterList.statusCode, 200);
+      assert.equal(requesterList.headers['cache-control'], 'no-store');
+      const requesterIds = requesterList.json().items.map((i: { id: string }) => i.id);
+      assert.deepEqual(requesterIds, [reqOwnedByRequester.request.id]);
+
+      const requesterQueueScope = await server.inject({
+        method: 'GET',
+        url: '/api/requests?scope=queue',
+        headers: { authorization: `Bearer ${requesterToken}` },
+      });
+      assert.equal(requesterQueueScope.statusCode, 200);
+      assert.deepEqual(requesterQueueScope.json().items, []);
+
+      // Guardian with default PAWTHY_SCOPES (no request.queue.view) sees own requests only
+      const guardianDefaultList = await server.inject({
+        method: 'GET',
+        url: '/api/requests',
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+      });
+      assert.equal(guardianDefaultList.statusCode, 200);
+      const guardianDefaultIds = new Set(
+        guardianDefaultList.json().items.map((i: { id: string }) => i.id)
+      );
+      assert.ok(guardianDefaultIds.has(pendingBody.requestId));
+      assert.ok(guardianDefaultIds.has(bearerCreated.requestId));
+      assert.equal(guardianDefaultIds.has(reqOwnedByRequester.request.id), false);
+
+      // Guardian WITH request.queue.view sees queue items (including requester's request)
+      const guardianQueueList = await server.inject({
+        method: 'GET',
+        url: `/api/requests?scope=queue&status=PENDING&resourceId=${resId}`,
+        headers: { authorization: `Bearer ${guardianQueueToken}` },
+      });
+      assert.equal(guardianQueueList.statusCode, 200);
+      const guardianQueueIds = new Set(
+        guardianQueueList.json().items.map((i: { id: string }) => i.id)
+      );
+      assert.ok(guardianQueueIds.has(reqOwnedByRequester.request.id));
+
+      // Outsider sees empty list even when filtering by real resourceId and status=PENDING
+      const outsiderList = await server.inject({
+        method: 'GET',
+        url: `/api/requests?status=PENDING&resourceId=${resId}`,
+        headers: { authorization: `Bearer ${outsiderToken}` },
+      });
+      assert.equal(outsiderList.statusCode, 200);
+      assert.deepEqual(outsiderList.json().items, []);
+      assert.equal(outsiderList.json().nextCursor, null);
+
+      // Invalid query params rejected with 400
+      const badQueryRes = await server.inject({
+        method: 'GET',
+        url: '/api/requests?scope=invalid',
+        headers: { authorization: `Bearer ${requesterToken}` },
+      });
+      assert.equal(badQueryRes.statusCode, 400);
+
+      // 10. Owner approves Guardian's 202 request -> poll returns grantId -> reveal 200 -> replay 403
+      const ownerApproval = await services.approval.recordDecision(
+        pendingBody.requestId,
+        'APPROVE',
+        createDiscordPrincipal(flowOwner)
+      );
+      assert.ok(ownerApproval.success && ownerApproval.grant);
+
+      const pollAfterApprove = await server.inject({
+        method: 'GET',
+        url: `/api/requests/${pendingBody.requestId}`,
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+      });
+      assert.equal(pollAfterApprove.statusCode, 200);
+      assert.equal(pollAfterApprove.json().status, 'APPROVED');
+      assert.equal(pollAfterApprove.json().grantId, ownerApproval.grant.id);
+
+      const redeemRes = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${proj.id}/environments/${env.id}/secrets/reveal`,
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: { keys: ['API_TOKEN'], grantId: ownerApproval.grant.id },
+      });
+      assert.equal(redeemRes.statusCode, 200);
+      assert.deepEqual(redeemRes.json().secrets, { API_TOKEN: 'wave-c-secret-val' });
+
+      const replayRes = await server.inject({
+        method: 'POST',
+        url: `/api/projects/${proj.id}/environments/${env.id}/secrets/reveal`,
+        headers: { authorization: `Bearer ${guardianDefaultToken}` },
+        payload: { keys: ['API_TOKEN'], grantId: ownerApproval.grant.id },
+      });
+      assert.equal(replayRes.statusCode, 403);
     });
   });
 });

@@ -156,6 +156,87 @@ describe('Pull Command', () => {
     assert.ok(content.includes('GRANTED_SECRET=granted_val'));
   });
 
+  it('sends requestApproval: true when --keys is provided without --grant and omits it with --grant', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+
+    mock.method(config, 'get', (key: string) => {
+      if (key === 'token') return 'test-token';
+      if (key === 'apiUrl') return 'http://localhost:3000';
+      return undefined;
+    });
+
+    mock.method(axios, 'post', async (_url: string, data: Record<string, unknown>) => {
+      bodies.push(data);
+      return {
+        status: 200,
+        data: { secrets: { API_TOKEN: 'val' } },
+      };
+    });
+
+    mock.method(console, 'log', () => {});
+    mock.method(console, 'error', () => {});
+
+    await pullCommand.parseAsync(['node', 'pawthy', 'pull', '--keys', 'API_TOKEN']);
+    assert.deepStrictEqual(bodies[0], { keys: ['API_TOKEN'], requestApproval: true });
+
+    pullCommand.setOptionValueWithSource('keys', undefined, 'default');
+    pullCommand.setOptionValueWithSource('grant', undefined, 'default');
+    pullCommand.setOptionValue('keys', undefined);
+    pullCommand.setOptionValue('grant', undefined);
+
+    await pullCommand.parseAsync([
+      'node',
+      'pawthy',
+      'pull',
+      '--keys',
+      'API_TOKEN',
+      '--grant',
+      'grant-uuid-456',
+    ]);
+    assert.deepStrictEqual(bodies[1], { keys: ['API_TOKEN'], grantId: 'grant-uuid-456' });
+  });
+
+  it('prints --keys guidance when 403 returns approvalAvailable: true without --keys', async () => {
+    mock.method(config, 'get', (key: string) => {
+      if (key === 'token') return 'test-token';
+      if (key === 'apiUrl') return 'http://localhost:3000';
+      return undefined;
+    });
+
+    mock.method(axios, 'post', async () => {
+      const error = Object.assign(new Error('Forbidden'), {
+        isAxiosError: true,
+        response: {
+          status: 403,
+          data: {
+            error: 'INSUFFICIENT_PERMISSIONS',
+            approvalAvailable: true,
+            message: 'Direct secret read denied; requesting approval requires explicit keys.',
+          },
+        },
+      });
+      throw error;
+    });
+
+    const consoleErrors: string[] = [];
+    mock.method(console, 'error', (msg: string) => {
+      consoleErrors.push(msg);
+    });
+    mock.method(console, 'log', () => {});
+
+    await assert.rejects(
+      () => pullCommand.parseAsync(['node', 'pawthy', 'pull']),
+      /process.exit called with 1/
+    );
+
+    assert.strictEqual(exitCode, 1);
+    assert.ok(
+      consoleErrors.some((e) =>
+        e.includes('Specify --keys <k1,k2> to request a scoped approval grant')
+      )
+    );
+  });
+
   describe('Approval Request Lifecycle & Bounded Polling', () => {
     it('handles 202 pending -> approved -> reveals secrets with grantId', async () => {
       mock.method(config, 'get', (key: string) => {
