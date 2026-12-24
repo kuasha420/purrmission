@@ -1,8 +1,19 @@
 import type { ChatInputCommandInteraction } from 'discord.js';
 import type { CommandContext } from '../../context.js';
 import { createDiscordPrincipal } from '../../../../domain/principal.js';
+import { getTOTPWindowInfo } from '../../../../domain/totp.js';
 import { rateLimiter } from '../../../../infra/rateLimit.js';
-import { sendDmOrFallback } from '../helpers.js';
+import { sendDmEmbedOrFallback } from '../helpers.js';
+import {
+  DISCORD_LIMITS,
+  discordTimestamp,
+  embedReply,
+  errorEmbed,
+  inlineCode,
+  secretEmbed,
+  spoilerCode,
+  warningEmbed,
+} from '../../../ui/format.js';
 
 export async function handleGet2FA(
   interaction: ChatInputCommandInteraction,
@@ -17,10 +28,15 @@ export async function handleGet2FA(
   // Rate Limit Check
   const rateLimitKey = `req:2fa:${requesterId}`;
   if (!rateLimiter.check(rateLimitKey)) {
-    await interaction.reply({
-      content: '⏱️ You are requesting 2FA codes too quickly. Please wait a moment.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        warningEmbed(
+          '⏱️ Slow down',
+          'You are requesting 2FA codes too quickly. Please wait a moment.'
+        ),
+        { ephemeral: true }
+      )
+    );
 
     await context.services.audit.log({
       eventFamily: 'AUTHORIZATION',
@@ -48,10 +64,12 @@ export async function handleGet2FA(
   const account = await totpRepository.findMetadataByOwnerAndName(requesterId, accountName);
 
   if (!account) {
-    await interaction.reply({
-      content: '❌ No matching 2FA account found that you can access.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        errorEmbed('❌ Account Not Found', 'No matching 2FA account found that you can access.'),
+        { ephemeral: true }
+      )
+    );
     return;
   }
 
@@ -61,25 +79,39 @@ export async function handleGet2FA(
       recoveryKey = await context.services.resource.revealTOTPRecoveryKey(account.id, principal);
     } catch (error) {
       if (error instanceof Error && error.message.includes('No recovery key')) {
-        await interaction.reply({
-          content: `❌ No backup key found for **${account.accountName}**. You can add one with \`/2fa update\`.`,
-          ephemeral: true,
-        });
+        await interaction.reply(
+          embedReply(
+            errorEmbed(
+              '❌ No Backup Key Found',
+              `No backup key found for **${account.accountName}**. You can add one with ${inlineCode('/2fa update')}.`
+            ),
+            { ephemeral: true }
+          )
+        );
         return;
       }
       throw error;
     }
 
-    await sendDmOrFallback(
+    const formattedKey = spoilerCode(recoveryKey);
+    const fitsField = formattedKey.length <= DISCORD_LIMITS.EMBED_FIELD_VALUE;
+    const backupEmbed = secretEmbed(
+      `🔑 Backup Recovery Key — ${account.accountName}`,
+      fitsField ? undefined : formattedKey,
+      {
+        fields: [
+          ...(account.issuer ? [{ name: 'Issuer', value: account.issuer, inline: true }] : []),
+          ...(fitsField ? [{ name: 'Recovery Key', value: formattedKey, inline: false }] : []),
+        ],
+        footer: 'Keep this key safe and do not share it',
+        timestamp: true,
+      }
+    );
+
+    await sendDmEmbedOrFallback(
       interaction,
-      [
-        `🔐 Your backup key for **${account.accountName}**:`,
-        '',
-        `\`${recoveryKey}\``,
-        '',
-        '_Keep this key safe and do not share it._',
-      ],
-      '✅ Backup key sent to your DMs.',
+      backupEmbed,
+      `Your backup key for **${account.accountName}** has been sent via DM.`,
       'Failed to DM backup key:'
     );
     return;
@@ -87,17 +119,27 @@ export async function handleGet2FA(
 
   // Generate TOTP code
   const code = await context.services.resource.revealPersonalTOTPCode(account.id, principal);
+  const windowInfo = getTOTPWindowInfo();
+  const rolloverNote = windowInfo.remainingSeconds <= 5 ? '\n⚠️ Rolling over soon' : '';
 
-  await sendDmOrFallback(
-    interaction,
-    [
-      `🔐 Your TOTP code for **${account.accountName}**:`,
-      '',
-      `**${code}**`,
-      '',
-      '_Code is time-based and will expire soon._',
+  const totpEmbed = secretEmbed(`🔐 TOTP Code — ${account.accountName}`, undefined, {
+    fields: [
+      { name: 'Code', value: spoilerCode(code), inline: true },
+      {
+        name: 'Expires',
+        value: `${discordTimestamp(windowInfo.expiresAtUnix, 'R')} (${windowInfo.remainingSeconds}s left)${rolloverNote}`,
+        inline: true,
+      },
+      ...(account.issuer ? [{ name: 'Issuer', value: account.issuer, inline: true }] : []),
     ],
-    '✅ TOTP code sent to your DMs.',
+    footer: 'Do not share this code',
+    timestamp: true,
+  });
+
+  await sendDmEmbedOrFallback(
+    interaction,
+    totpEmbed,
+    `Your TOTP code for **${account.accountName}** has been sent via DM.`,
     'Failed to DM TOTP code:'
   );
 }

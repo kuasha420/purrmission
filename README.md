@@ -9,7 +9,7 @@
 - **Credential Sync (Pawthy CLI)**: Securely sync environment variables between local dev and central store
 - **Consent-bound 2FA / TOTP**: Personal custody with explicit, versioned Resource links
 - **Approval Chains**: Guardian-based approval for protected resource access
-- **Discord Integration**: Get codes and approve requests directly in DMs
+- **Discord Integration**: Rich embeds, spoiler-protected OTPs and secrets with copy-paste blocks, live `<t:…:R>` countdowns, and interactive approval cards in DMs
 - **HTTP API**: RESTful endpoints for external service integrations
 - **Persistent Storage**: Prisma ORM with SQLite (migratable to PostgreSQL)
 - **At-Rest Encryption**: AES-256-GCM encryption for secrets and TOTP credentials
@@ -112,7 +112,7 @@ rotation so a successful use can re-key the credential to the active key.
 
 ## Discord Commands
 
-Purrmission exposes eight top-level Discord slash commands:
+Purrmission exposes eight top-level Discord slash commands with rich semantic embeds, spoiler-protected sensitive values (``||`inline`||`` for short values and spoilered fenced blocks with Discord's native Copy button for multi-line/long secrets and one-time API keys), live `<t:…:R>` expiry countdowns, and RBAC-safe autocomplete:
 
 | Top-level Command        | Purpose                                                    |
 | ------------------------ | ---------------------------------------------------------- |
@@ -163,11 +163,11 @@ Purrmission exposes eight top-level Discord slash commands:
 
 ### `/access`
 
-| Action          | Command                            |
-| --------------- | ---------------------------------- |
-| Request Access  | `/access request resource-id:<id>` |
-| Approve Request | `/access approve request-id:<id>`  |
-| Deny Request    | `/access deny request-id:<id>`     |
+| Action          | Command                                                                                        |
+| --------------- | ---------------------------------------------------------------------------------------------- |
+| Request Access  | `/access request resource-id:<id>` (autocomplete supported for `resource-id` and `field-name`) |
+| Approve Request | `/access approve request-id:<id>` (autocomplete supported for pending requests)                |
+| Deny Request    | `/access deny request-id:<id>` (autocomplete supported for pending requests)                   |
 
 ### `/auth`
 

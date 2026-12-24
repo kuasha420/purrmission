@@ -15,8 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Periodic TTL pruning for expired `TOTPLinkConsent`/`TOTPDelegationConsent`, stale `ApprovalGrant`, and aged terminal `OutboxEvent` rows.
 - SQLite index hygiene migration (`20261224163000_index_hygiene`) dropping 6 redundant single-column indexes and adding 8 targeted query/TTL indexes without table rebuilds.
 - Pawthy CLI `logout`, `whoami`, `tokens list --json`, and `tokens revoke` commands, using native `fetch`.
+- Shared Discord UI kit (`apps/purrmission-bot/src/discord/ui/format.ts`, `approvalCard.ts`) with semantic embeds, automatic Discord limit clamping, spoiler-protected copy-paste formatting (``||`value`||`` and `||```text\n…\n```||` without zero-width character mutation), live `<t:unix:R>` timestamps, and additive `getTOTPWindowInfo`/`generateTOTPCodeWithExpiry` helpers.
+- Expanded RBAC-safe Discord autocomplete for `/access request field-name`, `/access approve|deny request-id`, and `/project member project_id`, plus issuer matching on `/2fa` and `/resource 2fa link` and duplicate-name disambiguation on `resource-id`.
 
 ### Changed
+
+- Upgraded all Discord slash commands, DM `help`/`status` replies, guardian approval DMs, and approval button/decision transitions to unified rich embeds with consistent badges, remediation hints, mention hygiene (`allowedMentions: { users: [] }` on member/guardian lists), and preserved opaque denials.
 
 - Modularized backend into `domain/services/*`, `domain/repositories/*`, and `http/routes/*`.
 - Upgraded test suite to run against real migrated SQLite databases (`node:test` + `tsx`).

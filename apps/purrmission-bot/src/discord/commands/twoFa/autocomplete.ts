@@ -1,5 +1,6 @@
 import type { AutocompleteInteraction } from 'discord.js';
 import type { CommandContext } from '../context.js';
+import { DISCORD_LIMITS, truncate } from '../../ui/format.js';
 
 /**
  * Handle autocomplete for /2fa commands (account names).
@@ -27,15 +28,18 @@ export async function handleTwoFaAutocomplete(
   const personalAccounts =
     await totpRepository.findMetadataByOwnerDiscordUserId(ownerDiscordUserId);
 
-  const allAccounts = personalAccounts;
-
-  // Filter by query (simple case-insensitive substring match)
-  const filtered = allAccounts.filter((account) =>
-    account.accountName.toLowerCase().includes(query)
+  // Filter by query against accountName or issuer (case-insensitive substring match)
+  const filtered = personalAccounts.filter(
+    (account) =>
+      account.accountName.toLowerCase().includes(query) ||
+      (account.issuer?.toLowerCase().includes(query) ?? false)
   );
 
-  const choices = filtered.slice(0, 25).map((account) => ({
-    name: account.accountName,
+  const choices = filtered.slice(0, DISCORD_LIMITS.AUTOCOMPLETE_CHOICES).map((account) => ({
+    name: truncate(
+      account.issuer ? `${account.accountName} (${account.issuer})` : account.accountName,
+      DISCORD_LIMITS.AUTOCOMPLETE_NAME
+    ),
     value: account.accountName,
   }));
 

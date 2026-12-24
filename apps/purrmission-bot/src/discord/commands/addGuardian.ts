@@ -1,6 +1,7 @@
 import type { ChatInputCommandInteraction } from 'discord.js';
 import type { Services } from '../../domain/services.js';
 import { logger } from '../../logging/logger.js';
+import { embedReply, errorEmbed, formatRoleBadge, inlineCode, successEmbed } from '../ui/format.js';
 
 /**
  * Handle the /guardian add command.
@@ -26,26 +27,31 @@ export async function handleAddGuardian(
     const result = await services.resource.addGuardian(resourceId, targetUser.id, callerId);
 
     if (!result.success || !result.guardian) {
-      await interaction.reply({
-        content: `❌ ${result.error ?? 'Failed to add guardian'}`,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          errorEmbed('❌ Failed to Add Guardian', result.error ?? 'Failed to add guardian'),
+          { ephemeral: true }
+        )
+      );
       return;
     }
 
     const guardian = result.guardian;
 
-    await interaction.reply({
-      content: [
-        '✅ **Guardian added successfully!**',
-        '',
-        `**User:** <@${targetUser.id}>`,
-        `**Resource ID:** \`${resourceId}\``,
-        `**Guardian ID:** \`${guardian.id}\``,
-        `**Role:** ${guardian.role}`,
-      ].join('\n'),
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        successEmbed('✅ Guardian Added', undefined, {
+          fields: [
+            { name: 'User', value: `<@${targetUser.id}>`, inline: true },
+            { name: 'Role', value: formatRoleBadge(guardian.role), inline: true },
+            { name: 'Resource ID', value: inlineCode(resourceId), inline: false },
+            { name: 'Guardian ID', value: inlineCode(guardian.id), inline: false },
+          ],
+          timestamp: true,
+        }),
+        { ephemeral: true }
+      )
+    );
 
     logger.info('Guardian added successfully', {
       resourceId,
@@ -59,9 +65,13 @@ export async function handleAddGuardian(
       error: error instanceof Error ? error.message : String(error),
     });
 
-    await interaction.reply({
-      content: '❌ Failed to add guardian. Please try again.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        errorEmbed('❌ Failed to Add Guardian', 'Failed to add guardian. Please try again.'),
+        {
+          ephemeral: true,
+        }
+      )
+    );
   }
 }

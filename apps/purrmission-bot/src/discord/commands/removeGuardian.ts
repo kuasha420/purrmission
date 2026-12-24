@@ -5,6 +5,7 @@
 import type { ChatInputCommandInteraction } from 'discord.js';
 import type { Services } from '../../domain/services.js';
 import { logger } from '../../logging/logger.js';
+import { embedReply, errorEmbed, inlineCode, successEmbed } from '../ui/format.js';
 
 export async function handleRemoveGuardian(
   interaction: ChatInputCommandInteraction,
@@ -24,17 +25,27 @@ export async function handleRemoveGuardian(
     const result = await services.resource.removeGuardian(resourceId, callerId, targetUser.id);
 
     if (!result.success) {
-      await interaction.reply({
-        content: `❌ ${result.error}`,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          errorEmbed('❌ Failed to Remove Guardian', result.error ?? 'Failed to remove guardian'),
+          { ephemeral: true }
+        )
+      );
       return;
     }
 
-    await interaction.reply({
-      content: `✅ Removed **${targetUser.tag}** (<@${targetUser.id}>) from guardians of \`${resourceId}\`.`,
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        successEmbed('✅ Guardian Removed', undefined, {
+          fields: [
+            { name: 'User', value: `${targetUser.tag} (<@${targetUser.id}>)`, inline: true },
+            { name: 'Resource ID', value: inlineCode(resourceId), inline: true },
+          ],
+          timestamp: true,
+        }),
+        { ephemeral: true }
+      )
+    );
   } catch (error) {
     logger.error('Failed to remove guardian', {
       resourceId,
@@ -42,9 +53,11 @@ export async function handleRemoveGuardian(
       error: error instanceof Error ? error.message : String(error),
     });
 
-    await interaction.reply({
-      content: '❌ Failed to remove guardian. Please try again.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        errorEmbed('❌ Failed to Remove Guardian', 'Failed to remove guardian. Please try again.'),
+        { ephemeral: true }
+      )
+    );
   }
 }

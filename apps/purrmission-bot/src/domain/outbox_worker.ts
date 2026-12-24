@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type Client } from 'discord.js';
+import { type Client } from 'discord.js';
 import crypto from 'node:crypto';
 import { Repositories } from './repositories.js';
 import { SSRFSafeWebhookClient } from './webhook.js';
@@ -9,6 +9,10 @@ import { correlationStorage } from '../logging/correlationContext.js';
 import { decryptValue } from '../infra/crypto.js';
 import { getEffectiveGuardians, hasCapability } from './policy.js';
 import { createDiscordPrincipal } from './principal.js';
+import {
+  buildApprovalRequestMessage,
+  type ApprovalRequestMessage,
+} from '../discord/ui/approvalCard.js';
 
 export class OutboxIntegrityError extends Error {
   constructor() {
@@ -279,45 +283,8 @@ export class OutboxWorker {
     request: ApprovalRequest,
     resourceId: string,
     resourceName?: string
-  ): { content: string; components: ActionRowBuilder<ButtonBuilder>[] } {
-    const targetSummary =
-      request.canonicalKeySet && request.canonicalKeySet.length > 0
-        ? request.canonicalKeySet.join(', ')
-        : request.targetKey;
-    const safeReason =
-      request.reason && request.reason.length > 500
-        ? `${request.reason.slice(0, 499)}…`
-        : request.reason;
-    const lines = [
-      `🔐 **Approval request** for resource: **${resourceName ?? resourceId}**`,
-      `Request ID: \`${request.id}\``,
-      `Action: \`${request.action}\``,
-      ...(targetSummary ? [`Target: \`${targetSummary}\``] : []),
-      `Requester: <@${request.requesterId}>`,
-      ...(safeReason ? [`Reason: ${safeReason}`] : []),
-      `Expires: ${request.expiresAt.toISOString()}`,
-    ];
-
-    const rawContent = lines.join('\n');
-    const content = rawContent.length > 2000 ? `${rawContent.slice(0, 1999)}…` : rawContent;
-
-    const buttons = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`purrmission:approve:${request.id}`)
-        .setLabel('Approve')
-        .setStyle(ButtonStyle.Success)
-        .setEmoji('✅'),
-      new ButtonBuilder()
-        .setCustomId(`purrmission:deny:${request.id}`)
-        .setLabel('Deny')
-        .setStyle(ButtonStyle.Danger)
-        .setEmoji('❌')
-    );
-
-    return {
-      content,
-      components: [buttons],
-    };
+  ): ApprovalRequestMessage {
+    return buildApprovalRequestMessage(request, resourceId, resourceName);
   }
 
   private async handleGuardianNotification(event: OutboxEvent): Promise<'DELIVERED' | 'NOOP'> {

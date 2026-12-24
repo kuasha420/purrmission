@@ -12,6 +12,7 @@ import { createInMemoryRepositories } from '../domain/repositories.mock.js';
 import type { Principal } from '../domain/models.js';
 import type { Services } from '../domain/services.js';
 import type { Repositories } from '../domain/repositories.js';
+import { extractDiscordText } from '../test/discordMock.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -184,10 +185,11 @@ describe('Discord Policy & DomainPorts Cutover Verification', () => {
     assert.equal(finalArgs.correlationId, 'interaction-corr-1');
 
     assert.equal(mockReply.mock.calls.length, 1);
-    const firstCall = mockReply.mock.calls[0] as unknown as { arguments: [{ content: string }] };
-    const replyContent = firstCall.arguments[0].content;
-    assert.match(replyContent, /Access request sent/);
+    const firstCall = mockReply.mock.calls[0] as unknown as { arguments: [unknown] };
+    const replyContent = extractDiscordText(firstCall.arguments[0]);
+    assert.match(replyContent, /Access Request Submitted/);
     assert.match(replyContent, /req-outbox-123/);
+    assert.match(replyContent, /<t:\d+:R>/);
   });
 
   it('2FA Code Access Request: emits outbox approval request via DomainPorts without synchronous guardian DMs', async () => {
@@ -283,10 +285,11 @@ describe('Discord Policy & DomainPorts Cutover Verification', () => {
     assert.equal(finalArgs.correlationId, 'interaction-corr-2');
 
     assert.equal(mockReply.mock.calls.length, 1);
-    const firstCall = mockReply.mock.calls[0] as unknown as { arguments: [{ content: string }] };
-    const replyContent = firstCall.arguments[0].content;
-    assert.match(replyContent, /Access request sent/);
+    const firstCall = mockReply.mock.calls[0] as unknown as { arguments: [unknown] };
+    const replyContent = extractDiscordText(firstCall.arguments[0]);
+    assert.match(replyContent, /2FA Access Request Submitted/);
     assert.match(replyContent, /req-totp-999/);
+    assert.match(replyContent, /<t:\d+:R>/);
   });
 
   it('Raw-UUID Anti-Enumeration (P1-5): denies outsider without leaking resource name or creating request', async () => {
@@ -329,8 +332,8 @@ describe('Discord Policy & DomainPorts Cutover Verification', () => {
             name === 'resource-id' ? secretResource.id : name === 'name' ? 'DB_PASSWORD' : null,
         },
         user: { id: 'outsider-999' },
-        reply: async (payload: { content: string }) => {
-          replies.push(payload.content);
+        reply: async (payload: unknown) => {
+          replies.push(extractDiscordText(payload));
         },
       } as unknown as ChatInputCommandInteraction,
       context
@@ -346,8 +349,8 @@ describe('Discord Policy & DomainPorts Cutover Verification', () => {
           getString: (name: string) => (name === 'resource-id' ? secretResource.id : null),
         },
         user: { id: 'outsider-999' },
-        reply: async (payload: { content: string }) => {
-          replies.push(payload.content);
+        reply: async (payload: unknown) => {
+          replies.push(extractDiscordText(payload));
         },
       } as unknown as ChatInputCommandInteraction,
       context
@@ -356,7 +359,7 @@ describe('Discord Policy & DomainPorts Cutover Verification', () => {
     assert.equal(requestCreated, false, 'Outsider raw UUID must not create approval requests');
     assert.equal(replies.length, 2);
     for (const msg of replies) {
-      assert.equal(msg, '❌ Resource not found or you do not have access.');
+      assert.match(msg, /Resource not found or you do not have access\./);
       assert.doesNotMatch(msg, /TOP-SECRET-PROD-DB/);
     }
   });

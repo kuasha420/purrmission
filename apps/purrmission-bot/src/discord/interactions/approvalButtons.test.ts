@@ -2,16 +2,14 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Services } from '../../domain/services.js';
 import type { Repositories } from '../../domain/repositories.js';
-import { createMockButtonInteraction, createMockDiscordClient } from '../../test/discordMock.js';
+import {
+  createMockButtonInteraction,
+  createMockDiscordClient,
+  extractDiscordText,
+} from '../../test/discordMock.js';
 import { createApprovalEmbed, handleApprovalButton } from './approvalButtons.js';
 
-function textOf(payload: unknown): string {
-  if (typeof payload === 'string') return payload;
-  if (payload && typeof payload === 'object' && 'content' in payload) {
-    return String((payload as { content?: unknown }).content ?? '');
-  }
-  return '';
-}
+const textOf = extractDiscordText;
 
 function createNoReadRepositories(onRead: () => void): Repositories {
   return new Proxy(
@@ -124,7 +122,7 @@ describe('approval buttons', () => {
     assert.equal(called, false);
     assert.equal(handle.getDeferUpdateCount(), 0);
     assert.equal(handle.replyCalls.length, 1);
-    assert.match(textOf(handle.replyCalls[0]), /Invalid button action/);
+    assert.match(textOf(handle.replyCalls[0]), /Invalid Button Action/i);
   });
 
   it('reports conflict/expired failure and unexpected errors via ephemeral followUp', async () => {

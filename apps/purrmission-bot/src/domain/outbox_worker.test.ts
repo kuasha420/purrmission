@@ -1,5 +1,6 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { extractDiscordText } from '../test/discordMock.js';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Client } from 'discord.js';
@@ -226,17 +227,23 @@ describe('OutboxWorker & Callback State Machine', () => {
       // Deliver via worker
       const dmsDelivered: {
         recipient: string;
-        content: string;
+        text: string;
+        raw: unknown;
         components?: unknown[];
       }[] = [];
       const mockDiscord = {
         users: {
           fetch: async (userId: string) => ({
             createDM: async () => ({
-              send: async (options: { content: string; components?: unknown[] }) => {
+              send: async (options: {
+                content?: string;
+                embeds?: unknown[];
+                components?: unknown[];
+              }) => {
                 dmsDelivered.push({
                   recipient: userId,
-                  content: options.content,
+                  text: extractDiscordText(options),
+                  raw: options,
                   components: options.components,
                 });
                 return { id: `msg-${userId}`, channelId: `ch-${userId}` };
@@ -251,19 +258,17 @@ describe('OutboxWorker & Callback State Machine', () => {
 
       assert.equal(dmsDelivered.length, 2);
       // Ensure each DM is sent to the individual user without mentions of other guardians,
-      // and includes enriched request details + interactive Approve/Deny buttons (P1-7).
+      // and includes enriched embed details, live expiry timestamp, and Approve/Deny buttons.
       for (const dm of dmsDelivered) {
-        assert.ok(!dm.content.includes('<@guardian-2>') || dm.recipient === 'guardian-2');
-        assert.ok(!dm.content.includes('<@owner-1>') || dm.recipient === 'owner-1');
+        assert.ok(!dm.text.includes('<@guardian-2>') || dm.recipient === 'guardian-2');
+        assert.ok(!dm.text.includes('<@owner-1>') || dm.recipient === 'owner-1');
         assert.ok(reqRes.request);
-        assert.match(dm.content, new RegExp(reqRes.request.id));
-        assert.match(dm.content, /secret\.value\.read/);
-        assert.match(dm.content, /API_KEY/);
-        assert.match(dm.content, /<@requester-x>/);
-        assert.ok(
-          dm.content.length <= 2000,
-          'Guardian DM content must fit Discord 2000-char limit'
-        );
+        assert.match(dm.text, new RegExp(reqRes.request.id));
+        assert.match(dm.text, /secret\.value\.read/);
+        assert.match(dm.text, /API_KEY/);
+        assert.match(dm.text, /<@requester-x>/);
+        assert.match(dm.text, /<t:\d+:R>/);
+        assert.ok(dm.text.length <= 4096, 'Guardian DM embed text must fit Discord embed limits');
         assert.equal(dm.components?.length, 1);
       }
     });

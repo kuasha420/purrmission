@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
-import { EmbedBuilder, Colors } from 'discord.js';
+import { EmbedBuilder, type APIEmbed } from 'discord.js';
 import type { Services } from '../../domain/services.js';
 import type { ApprovalDecision, ApprovalRequest } from '../../domain/models.js';
-import { createMockChatInputInteraction, createMockDiscordClient } from '../../test/discordMock.js';
+import {
+  createMockChatInputInteraction,
+  createMockDiscordClient,
+  extractDiscordText,
+} from '../../test/discordMock.js';
+import { COLORS } from '../ui/format.js';
 import { handleDecisionCommand } from './decision.js';
 
 function createDecisionServices(overrides: {
@@ -22,14 +27,15 @@ function createDecisionServices(overrides: {
 describe('handleDecisionCommand', () => {
   for (const decision of ['APPROVE', 'DENY'] as ApprovalDecision[]) {
     const pastTense = decision === 'APPROVE' ? 'APPROVED' : 'DENIED';
-    const expectedColor = decision === 'APPROVE' ? Colors.Green : Colors.Red;
+    const titleWord = decision === 'APPROVE' ? 'Approved' : 'Denied';
+    const expectedColor = decision === 'APPROVE' ? COLORS.SUCCESS : COLORS.ERROR;
 
     describe(decision, () => {
       it(`records ${decision} and updates the original Discord message embed`, async () => {
         const editedMessages: Array<{
           content?: string;
-          embeds?: Array<{ title?: string; color?: number }>;
-          components?: unknown[];
+          embeds?: Array<EmbedBuilder | { data?: APIEmbed; title?: string; color?: number }>;
+          components?: Array<{ components: Array<{ data: { disabled?: boolean } }> }>;
         }> = [];
         const originalEmbed = new EmbedBuilder().setTitle('Access Request');
         const message = {
@@ -37,8 +43,8 @@ describe('handleDecisionCommand', () => {
           embeds: [{ data: originalEmbed.toJSON() }],
           edit: async (payload: {
             content?: string;
-            embeds?: Array<{ title?: string; color?: number }>;
-            components?: unknown[];
+            embeds?: Array<EmbedBuilder | { data?: APIEmbed; title?: string; color?: number }>;
+            components?: Array<{ components: Array<{ data: { disabled?: boolean } }> }>;
           }) => {
             editedMessages.push(payload);
             return {};
@@ -77,14 +83,21 @@ describe('handleDecisionCommand', () => {
         assert.equal(recordFn.mock.calls[0].arguments[2], decision);
         assert.equal(handle.replyCalls.length, 1);
         const reply = handle.replyCalls[0];
-        assert.ok(typeof reply === 'object' && reply.content?.includes(pastTense));
+        assert.ok(typeof reply === 'object' && extractDiscordText(reply).includes(pastTense));
         assert.equal(reply.ephemeral, true);
 
         assert.equal(editedMessages.length, 1);
-        assert.match(editedMessages[0].content ?? '', new RegExp(`Request ${pastTense}`));
-        assert.equal(editedMessages[0].embeds?.[0]?.color, expectedColor);
-        assert.match(editedMessages[0].embeds?.[0]?.title ?? '', new RegExp(`\\[${pastTense}\\]`));
-        assert.deepEqual(editedMessages[0].components, []);
+        const editedEmbed =
+          editedMessages[0].embeds?.[0] instanceof EmbedBuilder
+            ? editedMessages[0].embeds[0].toJSON()
+            : undefined;
+        assert.equal(editedMessages[0].content, '');
+        assert.equal(editedEmbed?.color, expectedColor);
+        assert.match(editedEmbed?.title ?? '', new RegExp(titleWord));
+        assert.match(extractDiscordText(editedMessages[0]), new RegExp(pastTense));
+        assert.match(extractDiscordText(editedMessages[0]), /<t:\d+:R>/);
+        assert.equal(editedMessages[0].components?.[0].components[0].data.disabled, true);
+        assert.equal(editedMessages[0].components?.[0].components[1].data.disabled, true);
       });
 
       it(`handles service failure for ${decision}`, async () => {
@@ -99,10 +112,9 @@ describe('handleDecisionCommand', () => {
         await handleDecisionCommand(handle.interaction, services, decision);
 
         assert.equal(handle.replyCalls.length, 1);
-        const reply = handle.replyCalls[0];
-        assert.ok(
-          typeof reply === 'object' &&
-            reply.content?.includes(`Failed to ${decision.toLowerCase()} request`)
+        assert.match(
+          extractDiscordText(handle.replyCalls[0]),
+          new RegExp(`Failed to ${decision.toLowerCase()} request`, 'i')
         );
       });
 
@@ -123,8 +135,7 @@ describe('handleDecisionCommand', () => {
 
         assert.equal(handle.replyCalls.length, 1);
         assert.equal(handle.followUpCalls.length, 0);
-        const reply = handle.replyCalls[0];
-        assert.ok(typeof reply === 'object' && reply.content?.includes('unexpected error'));
+        assert.match(extractDiscordText(handle.replyCalls[0]), /unexpected error/i);
       });
 
       it(`follows up on exception when interaction is already deferred (${decision})`, async () => {
@@ -143,8 +154,7 @@ describe('handleDecisionCommand', () => {
 
         assert.equal(handle.replyCalls.length, 0);
         assert.equal(handle.followUpCalls.length, 1);
-        const followUp = handle.followUpCalls[0];
-        assert.ok(typeof followUp === 'object' && followUp.content?.includes('unexpected error'));
+        assert.match(extractDiscordText(handle.followUpCalls[0]), /unexpected error/i);
       });
     });
   }

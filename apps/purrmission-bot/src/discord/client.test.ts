@@ -7,17 +7,12 @@ import {
   createMockAutocompleteInteraction,
   createMockButtonInteraction,
   createMockChatInputInteraction,
+  extractDiscordText,
 } from '../test/discordMock.js';
 import { createDiscordClient } from './client.js';
 import { handleAutocomplete, handleSlashCommand } from './commands/index.js';
 
-function textOf(payload: unknown): string {
-  if (typeof payload === 'string') return payload;
-  if (payload && typeof payload === 'object' && 'content' in payload) {
-    return String((payload as { content?: unknown }).content ?? '');
-  }
-  return '';
-}
+const textOf = extractDiscordText;
 
 describe('Discord client & command router', () => {
   function setup() {
@@ -70,7 +65,7 @@ describe('Discord client & command router', () => {
       customId: 'purrmission:bogus:req-1',
     });
     await emitInteraction(client, button.interaction);
-    assert.match(textOf(button.replyCalls[0]), /Invalid button action/);
+    assert.match(textOf(button.replyCalls[0]), /Invalid Button Action/i);
 
     // Foreign button is ignored completely
     const foreign = createMockButtonInteraction({
@@ -132,10 +127,10 @@ describe('Discord client & command router', () => {
       commandName: 'nonexistent',
     });
     await handleSlashCommand(unknown.interaction, { services, repositories });
-    assert.match(textOf(unknown.replyCalls[0]), /Unknown command: nonexistent/);
+    assert.match(textOf(unknown.replyCalls[0]), /Unknown command: `?nonexistent`?/);
 
     const noAuto = createMockAutocompleteInteraction({
-      commandName: 'project',
+      commandName: 'auth',
     });
     await handleAutocomplete(noAuto.interaction, { services, repositories });
     assert.equal(noAuto.respondCalls.length, 0);

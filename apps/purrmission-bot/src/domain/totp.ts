@@ -112,6 +112,45 @@ export function generateTOTPCode(account: TOTPAccount): string {
   return authenticator.generate(account.secret);
 }
 
+export const TOTP_PERIOD_SECONDS = 30;
+
+export interface TOTPWindowInfo {
+  remainingSeconds: number;
+  expiresAtUnix: number;
+  periodSeconds: number;
+}
+
+export interface TOTPCodeResult extends TOTPWindowInfo {
+  code: string;
+}
+
+/**
+ * Computes the remaining seconds and Unix expiry boundary for the current RFC 6238 TOTP window.
+ */
+export function getTOTPWindowInfo(nowMs = Date.now()): TOTPWindowInfo {
+  const periodSeconds = TOTP_PERIOD_SECONDS;
+  const nowSec = Math.floor(nowMs / 1000);
+  const remainingSeconds = periodSeconds - (nowSec % periodSeconds);
+  return {
+    remainingSeconds,
+    expiresAtUnix: nowSec + remainingSeconds,
+    periodSeconds,
+  };
+}
+
+/**
+ * Generates the current TOTP code along with its wall-clock window expiry metadata.
+ */
+export function generateTOTPCodeWithExpiry(
+  account: TOTPAccount,
+  nowMs = Date.now()
+): TOTPCodeResult {
+  return {
+    code: generateTOTPCode(account),
+    ...getTOTPWindowInfo(nowMs),
+  };
+}
+
 /**
  * Verifies a token against the account's secret.
  */

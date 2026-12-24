@@ -4,7 +4,19 @@ import { logger } from '../../../../logging/logger.js';
 import { rateLimiter } from '../../../../infra/rateLimit.js';
 import { hasCapability } from '../../../../domain/policy.js';
 import { createDiscordPrincipal } from '../../../../domain/principal.js';
+import { getTOTPWindowInfo } from '../../../../domain/totp.js';
 import { OPAQUE_RESOURCE_DENIAL, hasResourceCapability } from '../helpers.js';
+import {
+  discordTimestamp,
+  embedReply,
+  errorEmbed,
+  infoEmbed,
+  inlineCode,
+  secretEmbed,
+  spoilerCode,
+  successEmbed,
+  warningEmbed,
+} from '../../../ui/format.js';
 
 export async function handleLink2FA(
   interaction: ChatInputCommandInteraction,
@@ -32,22 +44,26 @@ export async function handleLink2FA(
       undefined,
       interaction.id
     );
-    await interaction.reply({
-      content: canView
-        ? '❌ You do not have permission to link a 2FA account to this resource.'
-        : OPAQUE_RESOURCE_DENIAL,
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        errorEmbed(
+          '❌ Access Denied',
+          canView
+            ? 'You do not have permission to link a 2FA account to this resource.'
+            : OPAQUE_RESOURCE_DENIAL
+        ),
+        { ephemeral: true }
+      )
+    );
     return;
   }
 
   // Check resource exists via metadata projection only after authorization
   const resource = await resources.findMetadataById(resourceId);
   if (!resource) {
-    await interaction.reply({
-      content: OPAQUE_RESOURCE_DENIAL,
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(errorEmbed('❌ Access Denied', OPAQUE_RESOURCE_DENIAL), { ephemeral: true })
+    );
     return;
   }
 
@@ -60,23 +76,30 @@ export async function handleLink2FA(
       userId,
     });
 
-    await interaction.reply({
-      content: [
-        '✅ **2FA account linked successfully!**',
-        '',
-        `**Resource:** ${resource.name}`,
-        `**2FA Account ID:** \`${accountId}\``,
-        '',
-        '_Use `/resource 2fa get` to retrieve codes._',
-      ].join('\n'),
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        successEmbed('🔗 2FA Account Linked', undefined, {
+          fields: [
+            { name: 'Resource', value: `**${resource.name}**`, inline: true },
+            { name: '2FA Account ID', value: inlineCode(accountId), inline: true },
+          ],
+          footer: 'Use /resource 2fa get to retrieve codes',
+          timestamp: true,
+        }),
+        { ephemeral: true }
+      )
+    );
   } catch (error) {
     logger.error('Failed to link 2FA account', { error });
-    await interaction.reply({
-      content: '❌ Failed to link 2FA account. It may already be linked to another resource.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        errorEmbed(
+          '❌ Link Failed',
+          'Failed to link 2FA account. It may already be linked to another resource, or the consent may be invalid or expired.'
+        ),
+        { ephemeral: true }
+      )
+    );
   }
 }
 
@@ -107,20 +130,24 @@ export async function handleUnlink2FA(
       undefined,
       interaction.id
     );
-    await interaction.reply({
-      content: canView
-        ? '❌ You do not have permission to unlink the 2FA account from this resource.'
-        : OPAQUE_RESOURCE_DENIAL,
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        errorEmbed(
+          '❌ Access Denied',
+          canView
+            ? 'You do not have permission to unlink the 2FA account from this resource.'
+            : OPAQUE_RESOURCE_DENIAL
+        ),
+        { ephemeral: true }
+      )
+    );
     return;
   }
 
   if (!resource) {
-    await interaction.reply({
-      content: OPAQUE_RESOURCE_DENIAL,
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(errorEmbed('❌ Access Denied', OPAQUE_RESOURCE_DENIAL), { ephemeral: true })
+    );
     return;
   }
 
@@ -132,20 +159,25 @@ export async function handleUnlink2FA(
       userId,
     });
 
-    await interaction.reply({
-      content: [
-        '✅ **2FA account unlinked successfully!**',
-        '',
-        `**Resource:** ${resource.name}`,
-      ].join('\n'),
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        successEmbed('🔓 2FA Account Unlinked', undefined, {
+          fields: [{ name: 'Resource', value: `**${resource.name}**`, inline: true }],
+          timestamp: true,
+        }),
+        { ephemeral: true }
+      )
+    );
   } catch (error) {
     logger.error('Failed to unlink 2FA account', { error });
-    await interaction.reply({
-      content: '❌ Failed to unlink 2FA account. Please try again.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        errorEmbed('❌ Unlink Failed', 'Failed to unlink 2FA account. Please try again.'),
+        {
+          ephemeral: true,
+        }
+      )
+    );
   }
 }
 
@@ -176,19 +208,17 @@ export async function handleGet2FA(
       interaction.id
     );
     if (!canView) {
-      await interaction.reply({
-        content: OPAQUE_RESOURCE_DENIAL,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(errorEmbed('❌ Access Denied', OPAQUE_RESOURCE_DENIAL), { ephemeral: true })
+      );
       return;
     }
 
     const resource = await resources.findMetadataById(resourceId);
     if (!resource) {
-      await interaction.reply({
-        content: OPAQUE_RESOURCE_DENIAL,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(errorEmbed('❌ Access Denied', OPAQUE_RESOURCE_DENIAL), { ephemeral: true })
+      );
       return;
     }
 
@@ -200,19 +230,23 @@ export async function handleGet2FA(
   // Check resource exists via metadata projection only after authorization
   const resource = await resources.findMetadataById(resourceId);
   if (!resource) {
-    await interaction.reply({
-      content: OPAQUE_RESOURCE_DENIAL,
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(errorEmbed('❌ Access Denied', OPAQUE_RESOURCE_DENIAL), { ephemeral: true })
+    );
     return;
   }
 
   // Rate limiting
   if (!rateLimiter.check(`${userId}:${resourceId}:get-2fa`)) {
-    await interaction.reply({
-      content: '❌ Rate limit exceeded. Please wait a few seconds before requesting another code.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        warningEmbed(
+          '⏱️ Slow Down',
+          'Rate limit exceeded. Please wait a few seconds before requesting another code.'
+        ),
+        { ephemeral: true }
+      )
+    );
     return;
   }
 
@@ -220,35 +254,54 @@ export async function handleGet2FA(
     resourceId,
     createDiscordPrincipal(userId, interaction.id)
   );
+  const windowInfo = getTOTPWindowInfo();
+  const rolloverNote = windowInfo.remainingSeconds <= 5 ? '\n⚠️ Rolling over soon' : '';
 
   // Send via DM
   try {
     const dm = await interaction.user.createDM();
-    await dm.send(
-      [
-        `🔐 **2FA code for ${resource.name}:**`,
-        '',
-        `**${code}**`,
-        '',
-        '_Code is time-based and will expire soon._',
-      ].join('\n')
-    );
+    await dm.send({
+      embeds: [
+        secretEmbed(`🔐 Linked 2FA Code — ${resource.name}`, undefined, {
+          fields: [
+            { name: 'Code', value: spoilerCode(code), inline: true },
+            {
+              name: 'Expires',
+              value: `${discordTimestamp(windowInfo.expiresAtUnix, 'R')} (${windowInfo.remainingSeconds}s left)${rolloverNote}`,
+              inline: true,
+            },
+          ],
+          footer: 'Do not share this code',
+          timestamp: true,
+        }),
+      ],
+    });
 
     logger.info('Sent linked 2FA code via DM', {
       resourceId,
       userId,
     });
 
-    await interaction.reply({
-      content: '✅ 2FA code sent to your DMs.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        successEmbed(
+          '📬 Sent to your DMs',
+          `Your linked 2FA code for **${resource.name}** has been sent via DM.`
+        ),
+        { ephemeral: true }
+      )
+    );
   } catch (error) {
     logger.error('Failed to DM 2FA code', { error });
-    await interaction.reply({
-      content: "⚠️ I couldn't send you a DM. Please enable DMs from this server and try again.",
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        warningEmbed(
+          '⚠️ Could Not Send DM',
+          `I couldn't send you a DM. Please enable DMs from this server or run ${inlineCode('/check-dm-connectivity')} to troubleshoot.`
+        ),
+        { ephemeral: true }
+      )
+    );
   }
 }
 
@@ -267,19 +320,20 @@ async function create2FAAccessRequest(
     resourceId,
   });
   if (!canView.allowed) {
-    await interaction.reply({
-      content: OPAQUE_RESOURCE_DENIAL,
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(errorEmbed('❌ Access Denied', OPAQUE_RESOURCE_DENIAL), { ephemeral: true })
+    );
     return;
   }
 
   // Validate TOTP account still linked before creating approval request (prevent race condition)
   if (!(await resourceService.hasLinkedTOTP(resourceId))) {
-    await interaction.reply({
-      content: '❌ No 2FA account is linked to this resource anymore.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        errorEmbed('❌ No 2FA Linked', 'No 2FA account is linked to this resource anymore.'),
+        { ephemeral: true }
+      )
+    );
     return;
   }
 
@@ -302,10 +356,11 @@ async function create2FAAccessRequest(
       requesterId,
       error: result.error,
     });
-    await interaction.reply({
-      content: '❌ Failed to create access request.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(errorEmbed('❌ Request Failed', 'Failed to create access request.'), {
+        ephemeral: true,
+      })
+    );
     return;
   }
 
@@ -315,16 +370,27 @@ async function create2FAAccessRequest(
     requesterId,
   });
 
-  await interaction.reply({
-    content: [
-      '🔔 **Access request sent!**',
-      '',
-      `Your request for 2FA code on **${resourceName}** has been submitted.`,
-      '',
-      `Request ID: \`${result.request.id}\``,
-      '_Guardians will be notified for approval._',
-      '_Request expires in 5 minutes (TOTP codes are time-sensitive)._',
-    ].join('\n'),
-    ephemeral: true,
-  });
+  await interaction.reply(
+    embedReply(
+      infoEmbed('🔔 2FA Access Request Submitted', undefined, {
+        fields: [
+          { name: 'Resource', value: `**${resourceName}**`, inline: true },
+          { name: 'Action', value: 'Linked 2FA code', inline: true },
+          { name: 'Request ID', value: inlineCode(result.request.id), inline: false },
+          ...(result.request.expiresAt
+            ? [
+                {
+                  name: 'Expires',
+                  value: discordTimestamp(result.request.expiresAt, 'R'),
+                  inline: true,
+                },
+              ]
+            : []),
+        ],
+        footer: 'Guardians will be notified via DM for approval (TOTP codes are time-sensitive)',
+        timestamp: true,
+      }),
+      { ephemeral: true }
+    )
+  );
 }

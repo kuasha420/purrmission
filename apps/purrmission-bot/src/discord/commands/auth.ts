@@ -8,6 +8,7 @@ import { SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.j
 
 import type { CommandContext } from './context.js';
 import { logger } from '../../logging/logger.js';
+import { embedReply, errorEmbed, inlineCode, successEmbed } from '../ui/format.js';
 
 export const authCommand = new SlashCommandBuilder()
   .setName('auth')
@@ -40,10 +41,12 @@ export async function handleAuthCommand(
     return;
   }
 
-  await interaction.reply({
-    content: `Unknown subcommand: ${subcommand}`,
-    ephemeral: true,
-  });
+  await interaction.reply(
+    embedReply(
+      errorEmbed('❌ Unknown Subcommand', `Unknown subcommand: ${inlineCode(subcommand)}`),
+      { ephemeral: true }
+    )
+  );
 }
 
 /**
@@ -60,21 +63,34 @@ export async function handleAuthLogin(
     const success = await context.services.auth.approveSession(code, userId);
 
     if (success) {
-      await interaction.reply({
-        content: `✅ Successfully authenticated! Your CLI session is now approved.\nLinked to Discord User: <@${userId}>`,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          successEmbed(
+            '✅ CLI Session Approved',
+            'Return to your terminal — Pawthy CLI will finish signing in automatically.',
+            {
+              fields: [{ name: 'Linked Account', value: `<@${userId}>`, inline: true }],
+              timestamp: true,
+            }
+          ),
+          { ephemeral: true }
+        )
+      );
 
       logger.info('Approved CLI session', {
         userId,
         userCode: code,
       });
     } else {
-      await interaction.reply({
-        content:
-          '❌ Failed to approve session. The code may be invalid, expired, or already approved.',
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          errorEmbed(
+            '❌ Login Approval Failed',
+            `The code may be invalid, expired, or already used. Re-run ${inlineCode('pawthy login')} to get a fresh code.`
+          ),
+          { ephemeral: true }
+        )
+      );
     }
   } catch (error: unknown) {
     if (error instanceof Error) {
@@ -85,9 +101,11 @@ export async function handleAuthLogin(
     } else {
       logger.error('Error handling auth login', { error: String(error) });
     }
-    await interaction.reply({
-      content: '❌ An internal error occurred while processing your login.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        errorEmbed('❌ Login Error', 'An internal error occurred while processing your login.'),
+        { ephemeral: true }
+      )
+    );
   }
 }

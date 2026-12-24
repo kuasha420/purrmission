@@ -1,6 +1,12 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
-import { createTOTPAccountFromSecret } from './totp.js';
+import {
+  TOTP_PERIOD_SECONDS,
+  createTOTPAccountFromSecret,
+  generateTOTPCode,
+  generateTOTPCodeWithExpiry,
+  getTOTPWindowInfo,
+} from './totp.js';
 
 describe('Bypassing spaces in TOTP secrets', () => {
   const accountBase = {
@@ -66,5 +72,37 @@ describe('Bypassing spaces in TOTP secrets', () => {
       accountBase.issuer
     );
     assert.strictEqual(account.secret, expectedSecret);
+  });
+});
+
+describe('TOTP expiry window helpers', () => {
+  test('getTOTPWindowInfo computes remaining seconds and Unix boundary cleanly', () => {
+    // 1_700_000_010 % 30 === 0, so 1_700_000_020 % 30 === 10 -> 20s remaining
+    const midWindow = getTOTPWindowInfo(1_700_000_020_000);
+    assert.strictEqual(midWindow.periodSeconds, TOTP_PERIOD_SECONDS);
+    assert.strictEqual(midWindow.remainingSeconds, 20);
+    assert.strictEqual(midWindow.expiresAtUnix, 1_700_000_040);
+
+    // Exact 30s boundary (1_700_000_010 % 30 === 0) -> full 30s remaining
+    const exactStep = getTOTPWindowInfo(1_700_000_010_000);
+    assert.strictEqual(exactStep.remainingSeconds, 30);
+    assert.strictEqual(exactStep.expiresAtUnix, 1_700_000_040);
+  });
+
+  test('generateTOTPCodeWithExpiry returns code plus window metadata', () => {
+    const account = {
+      id: 'totp-1',
+      ownerDiscordUserId: 'user-1',
+      accountName: 'Test',
+      secret: 'JBSWY3DPEHPK3PXP',
+      version: '1',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const result = generateTOTPCodeWithExpiry(account, 1_700_000_020_000);
+    assert.strictEqual(result.code, generateTOTPCode(account));
+    assert.match(result.code, /^\d{6}$/);
+    assert.strictEqual(result.remainingSeconds, 20);
+    assert.strictEqual(result.expiresAtUnix, 1_700_000_040);
   });
 });

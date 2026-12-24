@@ -1,18 +1,17 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { handleProjectCommand } from './project.js';
+import { handleProjectAutocomplete, handleProjectCommand } from './project.js';
 import type { CommandContext } from './context.js';
 import type { Principal } from '../../domain/models.js';
 import { ForbiddenError, NotFoundError } from '../../domain/ports.js';
-import { createMockChatInputInteraction, createMockUser } from '../../test/discordMock.js';
+import {
+  createMockAutocompleteInteraction,
+  createMockChatInputInteraction,
+  createMockUser,
+  extractDiscordText,
+} from '../../test/discordMock.js';
 
-function replyText(payload: unknown): string {
-  if (typeof payload === 'string') return payload;
-  if (payload && typeof payload === 'object' && 'content' in payload) {
-    return String((payload as { content?: unknown }).content ?? '');
-  }
-  return '';
-}
+const replyText = extractDiscordText;
 
 describe('handleProjectCommand', () => {
   let mockContext: CommandContext;
@@ -117,7 +116,9 @@ describe('handleProjectCommand', () => {
       memberUserId: 'user-2',
       role: 'WRITER',
     });
-    assert.match(replyText(writer.editReplyCalls[0]), /Added <@user-2> as a \*\*WRITER\*\*/);
+    assert.match(replyText(writer.editReplyCalls[0]), /Project Member Added/);
+    assert.match(replyText(writer.editReplyCalls[0]), /<@user-2>/);
+    assert.match(replyText(writer.editReplyCalls[0]), /✏️ Writer/);
 
     const reader = createMockChatInputInteraction({
       userId: 'owner-1',
@@ -145,10 +146,9 @@ describe('handleProjectCommand', () => {
     });
     await handleProjectCommand(remove.interaction, mockContext);
     assert.equal(removeMemberCalls.length, 1);
-    assert.match(
-      replyText(remove.editReplyCalls[0]),
-      /Removed <@user-2> from project \*\*Project One\*\*/
-    );
+    assert.match(replyText(remove.editReplyCalls[0]), /Project Member Removed/);
+    assert.match(replyText(remove.editReplyCalls[0]), /<@user-2>/);
+    assert.match(replyText(remove.editReplyCalls[0]), /Project One/);
 
     const list = createMockChatInputInteraction({
       userId: 'owner-1',
@@ -159,10 +159,12 @@ describe('handleProjectCommand', () => {
       },
     });
     await handleProjectCommand(list.interaction, mockContext);
-    assert.deepEqual(list.editReplyCalls[0], {
-      content: '**Members of Project One:**\n- <@user-2> (WRITER)',
-      allowedMentions: { users: [] },
-    });
+    const listEdit = list.editReplyCalls[0];
+    assert.ok(typeof listEdit === 'object');
+    assert.deepEqual(listEdit.allowedMentions, { users: [] });
+    assert.match(replyText(listEdit), /Members — Project One/);
+    assert.match(replyText(listEdit), /<@user-2>/);
+    assert.match(replyText(listEdit), /✏️ Writer/);
 
     listMembersImpl = async () => [];
     const emptyList = createMockChatInputInteraction({
@@ -256,5 +258,45 @@ describe('handleProjectCommand', () => {
     });
     await handleProjectCommand(unknownGroup.interaction, mockContext);
     assert.match(replyText(unknownGroup.replyCalls[0]), /Unknown subcommand group/);
+  });
+
+  it('autocompletes project_id via visibility-filtered DomainPorts.listProjects', async () => {
+    const projects = [
+      { id: 'proj-aaaa-1111', name: 'Alpha', ownerId: 'owner-1', createdAt: new Date() },
+      { id: 'proj-bbbb-2222', name: 'Beta', ownerId: 'other-owner', createdAt: new Date() },
+    ];
+    const autoContext = {
+      services: {
+        ports: {
+          listProjects: async () => projects,
+        },
+      },
+    } as unknown as CommandContext;
+
+    const addAuto = createMockAutocompleteInteraction({
+      userId: 'owner-1',
+      options: {
+        subcommandGroup: 'member',
+        subcommand: 'add',
+        focused: { name: 'project_id', value: '' },
+      },
+    });
+    await handleProjectAutocomplete(addAuto.interaction, autoContext);
+    assert.deepEqual(addAuto.respondCalls, [
+      [{ name: 'Alpha (proj-aaa)', value: 'proj-aaaa-1111' }],
+    ]);
+
+    const listAuto = createMockAutocompleteInteraction({
+      userId: 'owner-1',
+      options: {
+        subcommandGroup: 'member',
+        subcommand: 'list',
+        focused: { name: 'project_id', value: 'beta' },
+      },
+    });
+    await handleProjectAutocomplete(listAuto.interaction, autoContext);
+    assert.deepEqual(listAuto.respondCalls, [
+      [{ name: 'Beta (proj-bbb)', value: 'proj-bbbb-2222' }],
+    ]);
   });
 });

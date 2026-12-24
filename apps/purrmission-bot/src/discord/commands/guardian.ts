@@ -15,6 +15,7 @@ import { handleAddGuardian } from './addGuardian.js';
 import { handleRemoveGuardian } from './removeGuardian.js';
 import { handleListGuardians } from './listGuardians.js';
 import { handleResourceIdAutocomplete } from './resourceAutocomplete.js';
+import { embedReply, errorEmbed, inlineCode } from '../ui/format.js';
 
 export const guardianCommand = new SlashCommandBuilder()
   .setName('guardian')
@@ -133,10 +134,12 @@ export async function handleGuardianCommand(
       await handleListGuardians(interaction, context.services);
       return;
     default:
-      await interaction.reply({
-        content: `Unknown subcommand: ${subcommand}`,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          errorEmbed('❌ Unknown Subcommand', `Unknown subcommand: ${inlineCode(subcommand)}`),
+          { ephemeral: true }
+        )
+      );
   }
 }
 

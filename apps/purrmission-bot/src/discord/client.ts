@@ -24,6 +24,16 @@ import type { Repositories } from '../domain/repositories.js';
 import { correlationStorage } from '../logging/correlationContext.js';
 import { hasCapability } from '../domain/policy.js';
 import { createDiscordPrincipal } from '../domain/principal.js';
+import {
+  COLORS,
+  DISCORD_LIMITS,
+  createEmbed,
+  discordTimestamp,
+  embedReply,
+  errorEmbed,
+  inlineCode,
+  truncate,
+} from './ui/format.js';
 
 /**
  * Dependencies for the Discord client.
@@ -98,11 +108,14 @@ export function createDiscordClient(deps: DiscordClientDeps): Client {
           // Try to respond with an error message
           try {
             if (interaction.isRepliable()) {
-              const errorMessage = 'An error occurred while processing your request.';
+              const payload = embedReply(
+                errorEmbed('❌ Request Failed', 'An error occurred while processing your request.'),
+                { ephemeral: true }
+              );
               if (interaction.replied || interaction.deferred) {
-                await interaction.followUp({ content: errorMessage, ephemeral: true });
+                await interaction.followUp(payload);
               } else {
-                await interaction.reply({ content: errorMessage, ephemeral: true });
+                await interaction.reply(payload);
               }
             }
           } catch {
@@ -152,21 +165,48 @@ export function createDiscordClient(deps: DiscordClientDeps): Client {
       // Route help command
       if (content === 'help' || content === '/help') {
         logger.info('Handling DM help request', { userId: message.author.id });
-        await message.reply({
-          content: [
-            '🐾 **Purrmission Bot DM Help Guide**',
-            '',
-            'I am a security and approval gate bot. Here are the commands you can use:',
-            '',
-            '**Commands**:',
-            '- `/check-dm-connectivity` (Slash Command): Test DM delivery settings.',
-            '- `help` or `/help` (Text): Show this help message.',
-            '- `status` or `/status` (Text): View your status, guarded resources, and pending requests waiting for your approval.',
-            '',
-            '**Approvals**:',
-            'When an access request is created for a resource you guard, I will DM you the details along with buttons to **Approve** or **Deny**.',
-          ].join('\n'),
+        const helpEmbed = createEmbed({
+          title: '🐾 Purrmission Bot DM Help Guide',
+          description:
+            'I am a security and approval gate bot. Use slash commands in your server or quick text commands right here in DMs.',
+          color: COLORS.BRAND,
+          fields: [
+            {
+              name: 'Slash Commands',
+              value: [
+                `• ${inlineCode('/resource')} — Register resources, manage encrypted fields, and link 2FA`,
+                `• ${inlineCode('/2fa')} — Store personal TOTP accounts and receive codes via DM`,
+                `• ${inlineCode('/guardian')} — Add, remove, or list resource guardians`,
+                `• ${inlineCode('/access')} — Request, approve, or deny scoped access`,
+                `• ${inlineCode('/project member')} — Manage project members and roles`,
+                `• ${inlineCode('/auth login')} — Approve a Pawthy CLI session`,
+                `• ${inlineCode('/check-dm-connectivity')} — Test DM delivery settings`,
+              ].join('\n'),
+              inline: false,
+            },
+            {
+              name: 'DM Commands',
+              value: [
+                `• ${inlineCode('help')} or ${inlineCode('/help')} — Show this help guide`,
+                `• ${inlineCode('status')} or ${inlineCode('/status')} — View your guarded resources and pending approvals`,
+              ].join('\n'),
+              inline: false,
+            },
+            {
+              name: 'Approvals',
+              value:
+                'When an access request is created for a resource you guard, I will DM you an interactive approval card with **Approve** and **Deny** buttons.',
+              inline: false,
+            },
+            {
+              name: 'Troubleshooting',
+              value: `Not receiving DMs? Run ${inlineCode('/check-dm-connectivity')} and confirm server DMs are enabled in **User Settings → Privacy & Safety**.`,
+              inline: false,
+            },
+          ],
+          footer: 'Purrmission',
         });
+        await message.reply({ embeds: [helpEmbed] });
         return;
       }
 
@@ -199,17 +239,19 @@ export function createDiscordClient(deps: DiscordClientDeps): Client {
             const validResources =
               await deps.repositories.resources.findMetadataManyByIds(authorizedIds);
 
+            const resourceNameById = new Map(validResources.map((r) => [r.id, r.name]));
             let guardedList = '_None. You are not registered as a guardian for any resources._';
             let pendingList = '_No pending approval requests waiting for you._';
+            let pendingCount = 0;
 
             if (validResources.length > 0) {
               const maxDisplay = 15;
               const displayedResources = validResources.slice(0, maxDisplay);
               guardedList = displayedResources
-                .map((r) => `- **${r.name}** (\`${r.id}\`)`)
+                .map((r) => `• **${r.name}** (${inlineCode(r.id)})`)
                 .join('\n');
               if (validResources.length > maxDisplay) {
-                guardedList += `\n_...and ${validResources.length - maxDisplay} more resources_`;
+                guardedList += `\n_…and ${validResources.length - maxDisplay} more resources_`;
               }
 
               // Fetch pending approval requests for authorized queue resources
@@ -224,36 +266,57 @@ export function createDiscordClient(deps: DiscordClientDeps): Client {
               const pendingRequests = pendingRequestsNested
                 .flat()
                 .filter((req) => !req.expiresAt || req.expiresAt > now);
+              pendingCount = pendingRequests.length;
 
               if (pendingRequests.length > 0) {
                 const displayedPending = pendingRequests.slice(0, maxDisplay);
                 pendingList = displayedPending
                   .map((req) => {
+                    const resName = resourceNameById.get(req.resourceId);
+                    const resourceLabel = resName
+                      ? `**${resName}** (${inlineCode(req.resourceId)})`
+                      : inlineCode(req.resourceId);
+                    const targetLabel =
+                      req.canonicalKeySet && req.canonicalKeySet.length > 0
+                        ? inlineCode(req.canonicalKeySet.join(', '))
+                        : req.targetKey
+                          ? inlineCode(req.targetKey)
+                          : req.action === 'totp.code.read'
+                            ? 'Linked 2FA code'
+                            : inlineCode(req.action);
                     const expiryText = req.expiresAt
-                      ? `, Expires: <t:${Math.floor(req.expiresAt.getTime() / 1000)}:R>`
+                      ? ` • Expires ${discordTimestamp(req.expiresAt, 'R')}`
                       : '';
-                    return `- Request \`${req.id}\` for resource ID \`${req.resourceId}\` (Status: \`${req.status}\`${expiryText})`;
+                    return `• ${resourceLabel} — ${targetLabel} • ${inlineCode(req.id)}${expiryText}`;
                   })
                   .join('\n');
                 if (pendingRequests.length > maxDisplay) {
-                  pendingList += `\n_...and ${pendingRequests.length - maxDisplay} more pending requests_`;
+                  pendingList += `\n_…and ${pendingRequests.length - maxDisplay} more pending requests_`;
                 }
               }
             }
 
-            await message.reply({
-              content: [
-                '🐾 **Purrmission Bot Status Report**',
-                '',
-                '**Your Guarded Resources**:',
-                guardedList,
-                '',
-                '**Pending Approvals Waiting For You**:',
-                pendingList,
-                '',
-                '_To approve or deny, use `/access approve <request-id>` or `/access deny <request-id>`._',
-              ].join('\n'),
+            const statusEmbed = createEmbed({
+              title: '🐾 Purrmission Bot Status Report',
+              color: COLORS.BRAND,
+              fields: [
+                {
+                  name: `🛡️ Guarded Resources (${validResources.length})`,
+                  value: truncate(guardedList, DISCORD_LIMITS.EMBED_FIELD_VALUE),
+                  inline: false,
+                },
+                {
+                  name: `⏳ Pending Approvals (${pendingCount})`,
+                  value: truncate(pendingList, DISCORD_LIMITS.EMBED_FIELD_VALUE),
+                  inline: false,
+                },
+              ],
+              footer:
+                'To approve or deny, use /access approve <request-id> or /access deny <request-id>',
+              timestamp: true,
             });
+
+            await message.reply({ embeds: [statusEmbed] });
           }
         );
         return;
@@ -265,7 +328,9 @@ export function createDiscordClient(deps: DiscordClientDeps): Client {
       });
       try {
         await message.reply({
-          content: '❌ An error occurred while processing your message.',
+          embeds: [
+            errorEmbed('❌ Message Error', 'An error occurred while processing your message.'),
+          ],
         });
       } catch {
         // Ignore

@@ -52,6 +52,7 @@ import { handleApprovalButton } from '../discord/interactions/approvalButtons.js
 import type { CommandContext } from '../discord/commands/context.js';
 import { correlationStorage } from '../logging/correlationContext.js';
 import { RateLimiter } from '../infra/rateLimit.js';
+import { extractDiscordText } from './discordMock.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -718,8 +719,8 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
               getSubcommand: () => 'list',
               getString: (name: string) => (name === 'resource-id' ? resourceAId : null),
             },
-            reply: async (payload: { content: string }) => {
-              replyText = payload.content;
+            reply: async (payload: unknown) => {
+              replyText = extractDiscordText(payload);
             },
           } as unknown as ChatInputCommandInteraction;
           await handleResourceCommand(interaction, commandContext);
@@ -765,8 +766,8 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
             id: 'disc-res-list-stale',
             user: { id: staleOwnerMirror },
             options: { getSubcommandGroup: () => null, getSubcommand: () => 'list' },
-            reply: async (payload: { content: string }) => {
-              staleListReply = payload.content;
+            reply: async (payload: unknown) => {
+              staleListReply = extractDiscordText(payload);
             },
           } as unknown as ChatInputCommandInteraction,
           commandContext
@@ -822,8 +823,8 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
               guildId: null,
               content: 'status',
               author: { id: userId, bot: false },
-              reply: async (payload: { content: string }) => {
-                replyContent = payload.content;
+              reply: async (payload: unknown) => {
+                replyContent = extractDiscordText(payload);
               },
             } as unknown as Message;
             const listeners = dmClient.listeners(Events.MessageCreate) as Array<
@@ -874,8 +875,8 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
             user: {
               id: writerA,
               createDM: async () => ({
-                send: async (msg: string) => {
-                  dms.push(msg);
+                send: async (msg: unknown) => {
+                  dms.push(extractDiscordText(msg));
                 },
               }),
             },
@@ -885,14 +886,14 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
               getString: (name: string) =>
                 name === 'resource-id' ? resourceAId : name === 'name' ? 'SECRET_ALPHA' : null,
             },
-            reply: async (payload: { content: string }) => {
-              writerReply = payload.content;
+            reply: async (payload: unknown) => {
+              writerReply = extractDiscordText(payload);
             },
           } as unknown as ChatInputCommandInteraction,
           commandContext
         )
       );
-      assert.match(writerReply, /sent to your DMs/i);
+      assert.match(writerReply, /Sent to your DMs/i);
       assert.equal(dms.length, 1);
       assert.match(dms[0], /alpha-plaintext-value/);
 
@@ -916,8 +917,8 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
             getSubcommand: () => 'list',
             getString: () => resourceAId,
           },
-          reply: async (payload: { content: string }) => {
-            guardianListDenied = payload.content;
+          reply: async (payload: unknown) => {
+            guardianListDenied = extractDiscordText(payload);
           },
         } as unknown as ChatInputCommandInteraction,
         commandContext
@@ -936,8 +937,8 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
             getUser: () => ({ id: 'new-user-124' }),
           },
           deferReply: async () => {},
-          editReply: async (payload: string | { content: string }) => {
-            memberAddDenied = typeof payload === 'string' ? payload : payload.content;
+          editReply: async (payload: unknown) => {
+            memberAddDenied = extractDiscordText(payload);
           },
         } as unknown as ChatInputCommandInteraction,
         commandContext
@@ -984,8 +985,8 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
             getSubcommand: () => 'approve',
             getString: () => reqId,
           },
-          reply: async (payload: { content: string }) => {
-            writerApproveReply = payload.content;
+          reply: async (payload: unknown) => {
+            writerApproveReply = extractDiscordText(payload);
           },
           client: mockDiscordClient,
         } as unknown as ChatInputCommandInteraction,

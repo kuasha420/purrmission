@@ -61,11 +61,11 @@ Delegation-consent records grant no reveal authority; delegated reveal remains f
 
 ### ✅ Access Requests
 
-| Command           | Description                            |
-| ----------------- | -------------------------------------- |
-| `/access request` | Request access to a protected resource |
-| `/access approve` | Approve a pending request              |
-| `/access deny`    | Deny a pending request                 |
+| Command           | Description                                                                        |
+| ----------------- | ---------------------------------------------------------------------------------- |
+| `/access request` | Request access to a protected resource (autocomplete `resource-id` / `field-name`) |
+| `/access approve` | Approve a pending request (autocomplete supported)                                 |
+| `/access deny`    | Deny a pending request (autocomplete supported)                                    |
 
 ### 🔗 CLI Authentication
 
@@ -75,11 +75,18 @@ Delegation-consent records grant no reveal authority; delegated reveal remains f
 
 ### 👥 Project Membership
 
-| Command                  | Description               |
-| ------------------------ | ------------------------- |
-| `/project member add`    | Add a member to a project |
-| `/project member remove` | Remove a project member   |
-| `/project member list`   | List project members      |
+| Command                  | Description                                           |
+| ------------------------ | ----------------------------------------------------- |
+| `/project member add`    | Add a member to a project (autocomplete `project_id`) |
+| `/project member remove` | Remove a project member (autocomplete `project_id`)   |
+| `/project member list`   | List project members (autocomplete `project_id`)      |
+
+### ✨ Discord UX Highlights
+
+- **Shared UI Kit (`src/discord/ui/`)**: Semantic embed palette (`BRAND`, `SUCCESS`, `WARNING`, `ERROR`, `INFO`, `SECRET`) with automatic enforcement of Discord hard limits (`256`/`4096`/`1024`/`2000`/`25` fields/`100` autocomplete).
+- **Spoiler-Protected Copy-Paste Values**: Single-line OTPs and short secrets are delivered in DMs as ``||`value`||``; one-time API keys and multi-line/long secrets use `||```text\n…\n```||` so clicking reveals Discord's native Copy button without injecting zero-width characters.
+- **Live Countdowns & Unified Approval Cards**: TOTP 30s expiry windows, approval expirations, and resolved decisions render live `<t:unix:R>` timestamps. `outbox_worker.ts`, `approvalButtons.ts`, and `commands/decision.ts` share a single approval card builder with clean pending → approved/denied transitions and disabled action buttons.
+- **Expanded RBAC-Safe Autocomplete**: Supports `resource-id` (duplicate-name disambiguation), `field-name` (authorized metadata-only), `request-id` (decidable pending queue), `project_id` (visibility-filtered `DomainPorts.listProjects`), and `account` (matches name and issuer). Outsiders always receive `[]`.
 
 ### 🩺 Diagnostics
 
