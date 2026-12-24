@@ -23,17 +23,23 @@ const keyIdRegex = /^[A-Za-z0-9._:-]{1,64}$/;
 
 const isProduction = process.env.NODE_ENV === 'production';
 
-function parseJsonObject(raw, label, ctx) {
+function parseJsonObject(raw, label, ctx, issuePath) {
+  const pathOption = issuePath ? { path: issuePath } : {};
   let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: `${label} must be valid JSON` });
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      ...pathOption,
+      message: `${label} must be valid JSON`,
+    });
     return null;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
+      ...pathOption,
       message: `${label} must be a JSON object keyed by stable key ID`,
     });
     return null;
@@ -123,7 +129,8 @@ const envSchema = z
       const parsed = parseJsonObject(
         data.CREDENTIAL_HMAC_KEYS_JSON,
         'CREDENTIAL_HMAC_KEYS_JSON',
-        ctx
+        ctx,
+        ['CREDENTIAL_HMAC_KEYS_JSON']
       );
       if (parsed) {
         const entries = Object.entries(parsed);
@@ -210,9 +217,20 @@ const envSchema = z
       const parsed = parseJsonObject(
         data.BACKUP_ENCRYPTION_KEYS_JSON,
         'BACKUP_ENCRYPTION_KEYS_JSON',
-        ctx
+        ctx,
+        ['BACKUP_ENCRYPTION_KEYS_JSON']
       );
       if (parsed) {
+        const forbiddenKeys = new Map();
+        for (const [keyName, keyValue] of [
+          ['ENCRYPTION_KEY', data.ENCRYPTION_KEY],
+          ['AUDIT_INTEGRITY_KEY', data.AUDIT_INTEGRITY_KEY],
+          ['OUTBOX_INTEGRITY_KEY', data.OUTBOX_INTEGRITY_KEY],
+        ]) {
+          if (typeof keyValue === 'string' && hex64Regex.test(keyValue)) {
+            forbiddenKeys.set(keyValue.toLowerCase(), keyName);
+          }
+        }
         const entries = Object.entries(parsed);
         if (entries.length === 0) {
           ctx.addIssue({
@@ -229,6 +247,15 @@ const envSchema = z
               message:
                 'BACKUP_ENCRYPTION_KEYS_JSON key IDs must be non-empty and values 64-character hexadecimal strings',
             });
+          } else {
+            const reused = forbiddenKeys.get(secret.toLowerCase());
+            if (reused) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
+                message: `BACKUP_ENCRYPTION_KEYS_JSON key "${id}" must not reuse ${reused}`,
+              });
+            }
           }
         }
         if (isProduction && !data.BACKUP_ACTIVE_KEY_ID) {
@@ -256,11 +283,20 @@ const envSchema = z
       });
     }
 
-    if (isProduction && (!data.BACKUP_OFFSITE_DIR || data.BACKUP_OFFSITE_DIR.trim() === '')) {
+    const trimmedOffsiteDir = data.BACKUP_OFFSITE_DIR?.trim();
+    if (!trimmedOffsiteDir) {
+      if (isProduction) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['BACKUP_OFFSITE_DIR'],
+          message: 'BACKUP_OFFSITE_DIR is required in production',
+        });
+      }
+    } else if (!path.isAbsolute(trimmedOffsiteDir)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['BACKUP_OFFSITE_DIR'],
-        message: 'BACKUP_OFFSITE_DIR is required in production',
+        message: 'BACKUP_OFFSITE_DIR must be an absolute path',
       });
     }
   });
@@ -271,6 +307,9 @@ const validation = envSchema.safeParse(process.env);
 if (!validation.success) {
   console.error('❌ CRITICAL: Invalid environment configuration:');
   const formatted = validation.error.format();
+  if (Array.isArray(formatted._errors) && formatted._errors.length > 0) {
+    formatted._errors.forEach((msg) => console.error(`   - ${msg}`));
+  }
   Object.keys(formatted).forEach((key) => {
     if (key === '_errors') return;
     if (formatted[key] && formatted[key]._errors && formatted[key]._errors.length > 0) {

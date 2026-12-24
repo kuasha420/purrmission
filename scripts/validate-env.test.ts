@@ -207,4 +207,57 @@ DATABASE_URL="file:../data/prod.db"
     assert.strictEqual(result.status, 1);
     assert.ok(result.stderr.includes('AUDIT_RETENTION_DAYS must be an integer between 1 and 3650'));
   });
+
+  it('should report field-level errors for malformed or non-object key-ring JSON', () => {
+    const malformedEnv = validProdBase
+      .replace(
+        `CREDENTIAL_HMAC_KEYS_JSON='{"cred-v1":"${'c'.repeat(32)}"}'`,
+        'CREDENTIAL_HMAC_KEYS_JSON=not-json'
+      )
+      .replace(
+        `BACKUP_ENCRYPTION_KEYS_JSON='{"backup-v1":"${'e'.repeat(64)}"}'`,
+        `BACKUP_ENCRYPTION_KEYS_JSON='[]'`
+      );
+    const result = runValidator(malformedEnv);
+    assert.strictEqual(result.status, 1);
+    assert.ok(
+      result.stderr.includes(
+        'CREDENTIAL_HMAC_KEYS_JSON: CREDENTIAL_HMAC_KEYS_JSON must be valid JSON'
+      )
+    );
+    assert.ok(
+      result.stderr.includes(
+        'BACKUP_ENCRYPTION_KEYS_JSON: BACKUP_ENCRYPTION_KEYS_JSON must be a JSON object'
+      )
+    );
+  });
+
+  it('should fail if BACKUP_OFFSITE_DIR is relative', () => {
+    const relativeDirEnv = validProdBase.replace(
+      'BACKUP_OFFSITE_DIR=/mnt/purrmission-offsite',
+      'BACKUP_OFFSITE_DIR=./relative-backup-dir'
+    );
+    const result = runValidator(relativeDirEnv);
+    assert.strictEqual(result.status, 1);
+    assert.ok(result.stderr.includes('BACKUP_OFFSITE_DIR must be an absolute path'));
+  });
+
+  it('should fail if BACKUP_ENCRYPTION_KEYS_JSON reuses app/audit/outbox keys', () => {
+    for (const [label, keyHex] of [
+      ['ENCRYPTION_KEY', 'A'.repeat(64)],
+      ['AUDIT_INTEGRITY_KEY', 'B'.repeat(64)],
+      ['OUTBOX_INTEGRITY_KEY', 'D'.repeat(64)],
+    ] as const) {
+      const reusedEnv = validProdBase.replace(
+        `BACKUP_ENCRYPTION_KEYS_JSON='{"backup-v1":"${'e'.repeat(64)}"}'`,
+        `BACKUP_ENCRYPTION_KEYS_JSON='{"backup-v1":"${keyHex}"}'`
+      );
+      const result = runValidator(reusedEnv);
+      assert.strictEqual(result.status, 1);
+      assert.ok(
+        result.stderr.includes(`must not reuse ${label}`),
+        `Expected reuse error for ${label}, got: ${result.stderr}`
+      );
+    }
+  });
 });
