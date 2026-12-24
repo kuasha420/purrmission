@@ -340,8 +340,24 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       );
 
       if (!result.success) {
+        if (result.errorCode === 'NOT_FOUND') {
+          return reply.status(404).send({ error: 'not_found', message: 'Request not found' });
+        }
+        if (result.errorCode === 'FORBIDDEN') {
+          return reply.status(403).send({
+            error: 'INSUFFICIENT_PERMISSIONS',
+            message: result.error ?? 'Permission denied',
+          });
+        }
+        if (result.errorCode === 'CONFLICT') {
+          return reply.status(409).send({
+            error: 'conflict',
+            message: result.error ?? 'Request cannot be decided in its current state',
+          });
+        }
         return reply.status(400).send({
-          error: result.error ?? 'Failed to record decision',
+          error: 'bad_request',
+          message: result.error ?? 'Failed to record decision',
         });
       }
 
@@ -368,8 +384,24 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       );
 
       if (!result.success) {
+        if (result.errorCode === 'NOT_FOUND') {
+          return reply.status(404).send({ error: 'not_found', message: 'Request not found' });
+        }
+        if (result.errorCode === 'FORBIDDEN') {
+          return reply.status(403).send({
+            error: 'INSUFFICIENT_PERMISSIONS',
+            message: result.error ?? 'Permission denied',
+          });
+        }
+        if (result.errorCode === 'CONFLICT') {
+          return reply.status(409).send({
+            error: 'conflict',
+            message: result.error ?? 'Request cannot be cancelled in its current state',
+          });
+        }
         return reply.status(400).send({
-          error: result.error ?? 'Failed to cancel request',
+          error: 'bad_request',
+          message: result.error ?? 'Failed to cancel request',
         });
       }
 
@@ -570,7 +602,13 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
   const RegisterCallbackSchema = z
     .object({
       url: z.string().url().max(1024),
-      secret: z.string().min(16).max(256),
+      secret: z.string().min(16).max(256).optional(),
+    })
+    .strict();
+
+  const VerifyCallbackSchema = z
+    .object({
+      verificationToken: z.string().uuid(),
     })
     .strict();
 
@@ -621,6 +659,12 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       ...(fieldName ? { fieldName } : {}),
     });
     if (!decision.allowed) {
+      const viewDecision = await services.resource.evaluateCapability(principal, 'resource.view', {
+        resourceId,
+      });
+      if (!viewDecision.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError(decision.safeExplanation);
     }
     return principal;
@@ -1206,6 +1250,35 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       );
 
       return rep.header('Cache-Control', 'no-store').status(201).send(destination);
+    }
+  );
+
+  server.post<{
+    Params: z.infer<typeof CallbackParamsSchema>;
+    Body: z.infer<typeof VerifyCallbackSchema>;
+  }>(
+    '/api/resources/:id/callbacks/:callbackId/verify',
+    {
+      preHandler: [authenticate],
+      schema: {
+        params: CallbackParamsSchema,
+        body: VerifyCallbackSchema,
+      },
+    },
+    async (req, rep) => {
+      const { id, callbackId } = req.params;
+      const { verificationToken } = req.body;
+      const principal = extractPrincipal(req, req.user.id);
+
+      const destination = await services.ports.verifyCallback(
+        principal,
+        id,
+        callbackId,
+        verificationToken,
+        req.correlationId
+      );
+
+      return rep.header('Cache-Control', 'no-store').status(200).send(destination);
     }
   );
 

@@ -235,6 +235,9 @@ export interface DecisionResult {
   /** Error message if the decision failed */
   error?: string;
 
+  /** Typed error classification for HTTP status mapping */
+  errorCode?: 'NOT_FOUND' | 'FORBIDDEN' | 'CONFLICT';
+
   /** Updated request state */
   request?: ApprovalRequest;
 

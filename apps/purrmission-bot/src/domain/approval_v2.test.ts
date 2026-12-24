@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
-import { AccessDeniedError } from './auth.js';
+import { AccessDeniedError, ForbiddenError } from './auth.js';
 import { ConflictError } from './errors.js';
 import type { Principal } from './models.js';
 import { createDiscordPrincipal } from './principal.js';
@@ -412,10 +412,10 @@ describe('Approval Request V2, Immutable Grants, and Atomic Consumption (Issue #
       const code = await services.resource.revealTOTPCode('res-1', requester, decision.grant.id);
       assert.match(code, /^\d{6}$/);
 
-      // 6. Second reveal attempt with consumed grant fails
+      // 6. Second reveal attempt with consumed grant fails with ForbiddenError (403)
       await assert.rejects(
         services.resource.revealTOTPCode('res-1', requester, decision.grant.id),
-        (err: unknown) => err instanceof AccessDeniedError
+        (err: unknown) => err instanceof ForbiddenError
       );
     });
   });

@@ -363,7 +363,7 @@ describe('Resource API', () => {
       headers: { Authorization: `Bearer ${validToken}` },
     });
 
-    assert.strictEqual(listRes.statusCode, 403);
+    assert.strictEqual(listRes.statusCode, 404);
   });
 
   it('should deny an explicit Guardian every direct secret field operation', async () => {
@@ -385,6 +385,7 @@ describe('Resource API', () => {
       digestKeyId: guardianDigest.keyId,
       prefix: guardianToken.slice(0, 8),
       scopes: [
+        'resource.view',
         'secret.metadata.read',
         'secret.value.read',
         'secret.write',

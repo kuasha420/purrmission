@@ -121,7 +121,7 @@ describe('SSRF Protection, Idempotent Outbox, and Batch Secrets API', () => {
         if (event.eventType === 'DELIVERY_OUTCOME') throw new Error('audit sink unavailable');
         return originalLog(event, tx);
       }) as typeof audit.log;
-      await repos.outbox.create(
+      const event = await repos.outbox.create(
         buildOutboxEvent({
           eventType: 'REQUEST_CREATED_GUARDIAN_NOTIFICATION',
           resourceId: 'resource-1',
@@ -133,8 +133,13 @@ describe('SSRF Protection, Idempotent Outbox, and Batch Secrets API', () => {
       const worker = new OutboxWorker(repos, audit, discord);
       await worker.processEvents();
       assert.equal((await repos.outbox.findPending()).length, 0);
+      const afterFirst = await repos.outbox.findById(event.id);
+      assert.equal(afterFirst?.status, 'DELIVERED_PENDING_AUDIT');
+      assert.equal(afterFirst?.lastErrorCode, 'AUDIT_LOG_FAILED');
       await worker.processEvents();
       assert.equal((await repos.outbox.findPending()).length, 0);
+      const afterSecond = await repos.outbox.findById(event.id);
+      assert.equal(afterSecond?.status, 'DELIVERED_PENDING_AUDIT');
     });
 
     it('durably claims lease and transitions to failed on terminal errors', async () => {

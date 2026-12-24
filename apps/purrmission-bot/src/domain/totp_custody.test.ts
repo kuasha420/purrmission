@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { beforeEach, describe, it } from 'node:test';
-import { AccessDeniedError } from './auth.js';
+import { ForbiddenError } from './auth.js';
 import { AuditService } from './audit.js';
 import type { Principal } from './models.js';
 import { createDiscordPrincipal } from './principal.js';
@@ -12,12 +12,13 @@ import { parseTOTPDelegationPolicy } from './totp_custody.js';
 
 describe('TOTP custody boundaries', () => {
   let repos: ReturnType<typeof createInMemoryRepositories>;
+  let audit: AuditService;
   let resourceService: ResourceService;
   let projectService: ProjectService;
 
   beforeEach(() => {
     repos = createInMemoryRepositories();
-    const audit = new AuditService({ repositories: repos });
+    audit = new AuditService({ repositories: repos });
     const deps: ServiceDependencies = { repositories: repos, audit };
     deps.approval = new ApprovalService(deps);
     resourceService = new ResourceService(deps);
@@ -146,7 +147,7 @@ describe('TOTP custody boundaries', () => {
         },
         createDiscordPrincipal('stranger')
       ),
-      /No linked TOTP account/
+      /Resource not found/i
     );
   });
 
@@ -172,7 +173,7 @@ describe('TOTP custody boundaries', () => {
         createDiscordPrincipal('resource-owner'),
         consent.id
       ),
-      /stale, used, or does not match/
+      /already linked|stale\/used/i
     );
     assert.equal((await repos.totp.findLinkConsentById(consent.id))?.usedAt, null);
   });
@@ -313,7 +314,9 @@ describe('TOTP custody boundaries', () => {
     for (const subject of ['writer', 'reader', 'guardian', 'requester']) {
       await assert.rejects(
         resourceService.revealTOTPCode(resourceId, createDiscordPrincipal(subject)),
-        /requires a valid, unconsumed approval grant/i
+        subject === 'requester'
+          ? /Resource not found/i
+          : /requires a valid, unconsumed approval grant/i
       );
       await assert.rejects(
         resourceService.linkTOTPAccount(
@@ -324,6 +327,126 @@ describe('TOTP custody boundaries', () => {
         )
       );
     }
+  });
+
+  it('enforces two-phase QUEUED -> SUCCESS/FAILURE pre-decryption auditing for all TOTP reveals (P1-6)', async () => {
+    const ownerId = 'totp-audit-owner';
+    const resourceId = await createOwnedResource(ownerId);
+    const account = await repos.totp.create({
+      ownerDiscordUserId: ownerId,
+      accountName: 'Audited Seed',
+      secret: 'JBSWY3DPEHPK3PXP',
+      backupKey: 'RECOVERY-XYZ-999',
+    });
+    const consent = await resourceService.createTOTPLinkConsent(
+      account.id,
+      resourceId,
+      createDiscordPrincipal(ownerId),
+      ownerId,
+      {}
+    );
+    await resourceService.linkTOTPAccount(
+      resourceId,
+      account.id,
+      createDiscordPrincipal(ownerId),
+      consent.id
+    );
+
+    const ownerPrincipal = createDiscordPrincipal(ownerId);
+
+    // 1. Success order: QUEUED before findById, then SUCCESS
+    const order: string[] = [];
+    const origFindById = repos.totp.findById.bind(repos.totp);
+    const origAuditLog = audit.log.bind(audit);
+    repos.totp.findById = async (id) => {
+      order.push(`findById:${id}`);
+      return origFindById(id);
+    };
+    audit.log = (async (event, tx) => {
+      if (
+        event.eventType === 'TOTP_CODE_REVEAL' ||
+        event.eventType === 'TOTP_PERSONAL_CODE_REVEAL' ||
+        event.eventType === 'TOTP_RECOVERY_REVEAL'
+      ) {
+        order.push(`${event.eventType}:${event.outcomeCode}`);
+      }
+      return origAuditLog(event, tx);
+    }) as typeof audit.log;
+
+    const linkedCode = await resourceService.revealTOTPCode(resourceId, ownerPrincipal);
+    assert.match(linkedCode, /^\d{6}$/);
+    const personalCode = await resourceService.revealPersonalTOTPCode(account.id, ownerPrincipal);
+    assert.match(personalCode, /^\d{6}$/);
+    const recovery = await resourceService.revealTOTPRecoveryKey(account.id, ownerPrincipal);
+    assert.equal(recovery, 'RECOVERY-XYZ-999');
+
+    assert.deepEqual(order, [
+      'TOTP_CODE_REVEAL:QUEUED',
+      `findById:${account.id}`,
+      'TOTP_CODE_REVEAL:SUCCESS',
+      'TOTP_PERSONAL_CODE_REVEAL:QUEUED',
+      `findById:${account.id}`,
+      'TOTP_PERSONAL_CODE_REVEAL:SUCCESS',
+      'TOTP_RECOVERY_REVEAL:QUEUED',
+      `findById:${account.id}`,
+      'TOTP_RECOVERY_REVEAL:SUCCESS',
+    ]);
+
+    // 2. Decryption failure records QUEUED -> FAILURE (never SUCCESS)
+    order.length = 0;
+    repos.totp.findById = async () => {
+      order.push('findById:throw');
+      throw new Error('decrypt boom');
+    };
+    await assert.rejects(
+      resourceService.revealTOTPCode(resourceId, ownerPrincipal),
+      /decrypt boom/
+    );
+    await assert.rejects(
+      resourceService.revealPersonalTOTPCode(account.id, ownerPrincipal),
+      /decrypt boom/
+    );
+    await assert.rejects(
+      resourceService.revealTOTPRecoveryKey(account.id, ownerPrincipal),
+      /decrypt boom/
+    );
+    assert.deepEqual(order, [
+      'TOTP_CODE_REVEAL:QUEUED',
+      'findById:throw',
+      'TOTP_CODE_REVEAL:FAILURE',
+      'TOTP_PERSONAL_CODE_REVEAL:QUEUED',
+      'findById:throw',
+      'TOTP_PERSONAL_CODE_REVEAL:FAILURE',
+      'TOTP_RECOVERY_REVEAL:QUEUED',
+      'findById:throw',
+      'TOTP_RECOVERY_REVEAL:FAILURE',
+    ]);
+
+    // 3. Fail-closed when QUEUED audit fails: findById is NEVER called
+    let decryptedAfterAuditFail = false;
+    repos.totp.findById = async (id) => {
+      decryptedAfterAuditFail = true;
+      return origFindById(id);
+    };
+    audit.log = (async () => {
+      throw new Error('audit offline');
+    }) as typeof audit.log;
+    await assert.rejects(
+      resourceService.revealTOTPCode(resourceId, ownerPrincipal),
+      /audit offline/
+    );
+    await assert.rejects(
+      resourceService.revealPersonalTOTPCode(account.id, ownerPrincipal),
+      /audit offline/
+    );
+    await assert.rejects(
+      resourceService.revealTOTPRecoveryKey(account.id, ownerPrincipal),
+      /audit offline/
+    );
+    assert.equal(decryptedAfterAuditFail, false);
+
+    repos.totp.findById = origFindById;
+    audit.log = origAuditLog;
   });
 
   it('allows a direct Resource owner to reveal an already-linked TOTP code', async () => {
@@ -443,7 +566,7 @@ describe('TOTP custody boundaries', () => {
         grant.id,
         consent.id
       ),
-      (error: unknown) => error instanceof AccessDeniedError
+      (error: unknown) => error instanceof ForbiddenError
     );
     assert.equal((await repos.approvalGrants.findById(grant.id))?.consumedAt, null);
     assert.equal((await repos.totp.findDelegationConsentById(consent.id))?.usedAt, null);

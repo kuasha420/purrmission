@@ -92,6 +92,7 @@ describe('HTTP Policy Cutover & Contract Conformance', () => {
       'resource.api-key.rotate',
       'resource.api-key.revoke',
       'callback.destination.manage',
+      'callback.destination.verify',
       'callback.destination.view',
       'request.create',
       'request.view-own',
@@ -122,6 +123,7 @@ describe('HTTP Policy Cutover & Contract Conformance', () => {
       'resource.view',
       'request.decide',
       'request.queue.view',
+      'request.cancel-own',
       'totp.metadata.read',
     ]);
     await createTokenCred(requesterToken, requesterUserId, [
@@ -237,7 +239,7 @@ describe('HTTP Policy Cutover & Contract Conformance', () => {
       assert.strictEqual(res.json().slug, 'staging');
     });
 
-    it('denies Non-member access to project details with 403 / 404', async () => {
+    it('denies Non-member access to project details with non-enumerating 404', async () => {
       const otherUserId = 'user-other';
       const otherToken = 'token-other';
       await createTokenCred(otherToken, otherUserId, ['project.view']);
@@ -247,7 +249,7 @@ describe('HTTP Policy Cutover & Contract Conformance', () => {
         url: `/api/projects/${projectId}`,
         headers: { Authorization: `Bearer ${otherToken}` },
       });
-      assert.strictEqual(res.statusCode, 403);
+      assert.strictEqual(res.statusCode, 404);
     });
   });
 
@@ -381,6 +383,13 @@ describe('HTTP Policy Cutover & Contract Conformance', () => {
     });
 
     it('creates approval request and allows Guardian decision and Requester polling with grantId', async () => {
+      await services.resource.createField(
+        resourceId,
+        'DEPLOY_TOKEN',
+        'secret-deploy-token',
+        createDiscordPrincipal(ownerUserId)
+      );
+
       const createRes = await server.inject({
         method: 'POST',
         url: '/api/requests',
@@ -388,6 +397,7 @@ describe('HTTP Policy Cutover & Contract Conformance', () => {
           resourceId,
           apiKey: apiKeyPlaintext,
           action: 'secret.value.read',
+          targetKey: 'DEPLOY_TOKEN',
           reason: 'Deploy sync',
         },
       });
@@ -420,10 +430,17 @@ describe('HTTP Policy Cutover & Contract Conformance', () => {
     });
 
     it('allows Requester to cancel own request', async () => {
+      await services.resource.createField(
+        resourceId,
+        'CANCEL_KEY',
+        'secret-cancel-val',
+        createDiscordPrincipal(ownerUserId)
+      );
       const created = await services.ports.createApprovalRequest(
         createDiscordPrincipal(ownerUserId),
         resourceId,
-        'secret.value.read'
+        'secret.value.read',
+        'CANCEL_KEY'
       );
       assert.ok(created.request);
 
@@ -472,6 +489,214 @@ describe('HTTP Policy Cutover & Contract Conformance', () => {
         headers: { Authorization: `Bearer ${ownerToken}` },
       });
       assert.strictEqual(delRes.statusCode, 204);
+    });
+
+    it('supports standalone resource callback registration, verification, and rejects non-HTTPS URLs (P1-7)', async () => {
+      const ownerPrincipal = createDiscordPrincipal(ownerUserId);
+      const { resource: standalone } = await services.resource.createResource(
+        'Standalone Webhook Resource',
+        ownerPrincipal
+      );
+
+      // Non-HTTPS URL rejected at registration with 400
+      const httpRes = await server.inject({
+        method: 'POST',
+        url: `/api/resources/${standalone.id}/callbacks`,
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        payload: { url: 'http://insecure.example.com/hook' },
+      });
+      assert.strictEqual(httpRes.statusCode, 400);
+
+      // Server-generated secret + verificationToken returned for standalone resource
+      const regRes = await server.inject({
+        method: 'POST',
+        url: `/api/resources/${standalone.id}/callbacks`,
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        payload: { url: 'https://standalone.example.com/hook' },
+      });
+      assert.strictEqual(regRes.statusCode, 201);
+      assert.strictEqual(regRes.headers['cache-control'], 'no-store');
+      const created = regRes.json();
+      assert.strictEqual(created.status, 'PENDING_VERIFICATION');
+      assert.strictEqual(created.enabled, false);
+      assert.ok(created.verificationToken);
+      assert.ok(typeof created.secret === 'string' && created.secret.length >= 32);
+
+      // Verify destination -> ACTIVE / enabled: true
+      const verifyRes = await server.inject({
+        method: 'POST',
+        url: `/api/resources/${standalone.id}/callbacks/${created.id}/verify`,
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        payload: { verificationToken: created.verificationToken },
+      });
+      assert.strictEqual(verifyRes.statusCode, 200);
+      assert.strictEqual(verifyRes.headers['cache-control'], 'no-store');
+      assert.strictEqual(verifyRes.json().status, 'ACTIVE');
+      assert.strictEqual(verifyRes.json().enabled, true);
+
+      // Outsider receives non-enumerating 404 on callback endpoints
+      const outsiderToken = 'token-cb-outsider';
+      await createTokenCred(outsiderToken, 'user-cb-outsider', [
+        'resource.view',
+        'callback.destination.view',
+        'callback.destination.manage',
+      ]);
+      const outsiderList = await server.inject({
+        method: 'GET',
+        url: `/api/resources/${standalone.id}/callbacks`,
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+      });
+      assert.strictEqual(outsiderList.statusCode, 404);
+    });
+  });
+
+  describe('HTTP Status Semantics (P1-4)', () => {
+    it('maps credentials, TOTP, and request decide/cancel denials to 403/404/409 (never 500/401/400)', async () => {
+      const outsiderToken = 'token-p14-outsider';
+      await createTokenCred(outsiderToken, 'user-p14-outsider', [
+        'resource.view',
+        'resource.api-key.list',
+        'totp.code.read',
+        'totp.link.manage',
+        'request.decide',
+        'request.cancel-own',
+      ]);
+
+      // Outsider gets 404 (not 500/401) on credentials & TOTP routes
+      const credOutsider = await server.inject({
+        method: 'GET',
+        url: `/api/resources/${resourceId}/credentials`,
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+      });
+      assert.strictEqual(credOutsider.statusCode, 404);
+
+      const totpCodeOutsider = await server.inject({
+        method: 'POST',
+        url: `/api/resources/${resourceId}/2fa/code`,
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+        payload: {},
+      });
+      assert.strictEqual(totpCodeOutsider.statusCode, 404);
+
+      const totpUnlinkOutsider = await server.inject({
+        method: 'DELETE',
+        url: `/api/resources/${resourceId}/2fa/link`,
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+      });
+      assert.strictEqual(totpUnlinkOutsider.statusCode, 404);
+
+      // Visible Guardian gets 403 (not 500/401) on credentials & unlink, 404 on unlinked code? (no totp.code.read -> 404/403)
+      const credGuardian = await server.inject({
+        method: 'GET',
+        url: `/api/resources/${resourceId}/credentials`,
+        headers: { Authorization: `Bearer ${guardianToken}` },
+      });
+      assert.strictEqual(credGuardian.statusCode, 403);
+
+      const totpUnlinkGuardian = await server.inject({
+        method: 'DELETE',
+        url: `/api/resources/${resourceId}/2fa/link`,
+        headers: { Authorization: `Bearer ${guardianToken}` },
+      });
+      assert.strictEqual(totpUnlinkGuardian.statusCode, 403);
+
+      // Authorized Owner on unlinked resource gets 404 (not 500)
+      const ownerUnlinkedCode = await server.inject({
+        method: 'POST',
+        url: `/api/resources/${resourceId}/2fa/code`,
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        payload: {},
+      });
+      assert.strictEqual(ownerUnlinkedCode.statusCode, 404);
+
+      const ownerUnlinkedDel = await server.inject({
+        method: 'DELETE',
+        url: `/api/resources/${resourceId}/2fa/link`,
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      });
+      assert.strictEqual(ownerUnlinkedDel.statusCode, 404);
+
+      // Decide/Cancel semantics: 404 missing/outsider, 403 self-approval & visible non-canceller, 409 already resolved
+      await services.resource.createField(
+        resourceId,
+        'P14_KEY',
+        'p14-secret',
+        createDiscordPrincipal(ownerUserId)
+      );
+      const created = await services.ports.createApprovalRequest(
+        createDiscordPrincipal(guardianUserId),
+        resourceId,
+        'secret.value.read',
+        'P14_KEY'
+      );
+      assert.ok(created.request);
+      const reqId = created.request.id;
+
+      // Missing request -> 404
+      const missingDecide = await server.inject({
+        method: 'POST',
+        url: '/api/requests/00000000-0000-4000-8000-000000000099/decide',
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        payload: { decision: 'APPROVE' },
+      });
+      assert.strictEqual(missingDecide.statusCode, 404);
+
+      // Outsider decide & cancel -> 404 (no existence leak!)
+      const outsiderDecide = await server.inject({
+        method: 'POST',
+        url: `/api/requests/${reqId}/decide`,
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+        payload: { decision: 'APPROVE' },
+      });
+      assert.strictEqual(outsiderDecide.statusCode, 404);
+
+      const outsiderCancel = await server.inject({
+        method: 'POST',
+        url: `/api/requests/${reqId}/cancel`,
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+      });
+      assert.strictEqual(outsiderCancel.statusCode, 404);
+
+      // Self-approval -> 403
+      const selfDecide = await server.inject({
+        method: 'POST',
+        url: `/api/requests/${reqId}/decide`,
+        headers: { Authorization: `Bearer ${guardianToken}` },
+        payload: { decision: 'APPROVE' },
+      });
+      assert.strictEqual(selfDecide.statusCode, 403);
+
+      // Owner (queue-visible, non-requester) cancel -> 403
+      const ownerCancel = await server.inject({
+        method: 'POST',
+        url: `/api/requests/${reqId}/cancel`,
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      });
+      assert.strictEqual(ownerCancel.statusCode, 403);
+
+      // Owner approves -> 200; second decide -> 409; requester cancel -> 409
+      const okDecide = await server.inject({
+        method: 'POST',
+        url: `/api/requests/${reqId}/decide`,
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        payload: { decision: 'APPROVE' },
+      });
+      assert.strictEqual(okDecide.statusCode, 200);
+
+      const repeatDecide = await server.inject({
+        method: 'POST',
+        url: `/api/requests/${reqId}/decide`,
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        payload: { decision: 'DENY' },
+      });
+      assert.strictEqual(repeatDecide.statusCode, 409);
+
+      const cancelAfterApprove = await server.inject({
+        method: 'POST',
+        url: `/api/requests/${reqId}/cancel`,
+        headers: { Authorization: `Bearer ${guardianToken}` },
+      });
+      assert.strictEqual(cancelAfterApprove.statusCode, 409);
     });
   });
 

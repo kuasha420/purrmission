@@ -1,18 +1,22 @@
 /**
- * Handler for /purrmission request-access command.
+ * Handler for /access request command.
  *
- * Allows users to manually request access to a protected resource.
+ * Allows authorized users to request typed, scoped access to a protected resource.
  */
 
 import type { ChatInputCommandInteraction } from 'discord.js';
 import type { CommandContext } from './context.js';
 import { logger } from '../../logging/logger.js';
 import { createDiscordPrincipal } from '../../domain/principal.js';
+import { hasCapability } from '../../domain/policy.js';
+
+const OPAQUE_REQUEST_ERROR = '❌ Unable to submit access request for this target.';
+const ALLOWED_REQUEST_ACTIONS = new Set(['secret.value.read', 'totp.code.read']);
 
 /**
- * Handle the /purrmission request-access command.
+ * Handle the /access request command.
  *
- * Creates an approval request for the specified resource.
+ * Creates a typed, scoped approval request for the specified resource target.
  */
 export async function handleRequestAccess(
   interaction: ChatInputCommandInteraction,
@@ -20,14 +24,16 @@ export async function handleRequestAccess(
 ): Promise<void> {
   try {
     const resourceId = interaction.options.getString('resource-id', true);
+    const action = interaction.options.getString('action', true);
+    const fieldNameRaw = interaction.options.getString('field-name');
+    const reasonInput = interaction.options.getString('reason');
+    const fieldName = fieldNameRaw?.trim() || null;
     const userId = interaction.user.id;
     const { services, repositories } = context;
 
-    // Verify resource exists
-    const resource = await repositories.resources.findById(resourceId);
-    if (!resource) {
+    if (!ALLOWED_REQUEST_ACTIONS.has(action)) {
       await interaction.reply({
-        content: '❌ Resource not found.',
+        content: OPAQUE_REQUEST_ERROR,
         ephemeral: true,
       });
       return;
@@ -35,14 +41,63 @@ export async function handleRequestAccess(
 
     const principal = createDiscordPrincipal(userId, interaction.id);
 
+    // Enforce safe visibility BEFORE checking existence or revealing resource metadata
+    const visibility = await hasCapability(repositories, principal, 'resource.view', {
+      resourceId,
+    });
+    if (!visibility.allowed) {
+      const secretMeta = await hasCapability(repositories, principal, 'secret.metadata.read', {
+        resourceId,
+      });
+      const totpMeta = await hasCapability(repositories, principal, 'totp.metadata.read', {
+        resourceId,
+      });
+      if (!secretMeta.allowed && !totpMeta.allowed) {
+        await interaction.reply({
+          content: OPAQUE_REQUEST_ERROR,
+          ephemeral: true,
+        });
+        return;
+      }
+    }
+
+    if (action === 'secret.value.read' && !fieldName) {
+      await interaction.reply({
+        content: '❌ Please specify `field-name` when requesting access to a secret field.',
+        ephemeral: true,
+      });
+      return;
+    }
+
+    if (action === 'totp.code.read' && fieldName) {
+      await interaction.reply({
+        content: '❌ Do not specify `field-name` when requesting a linked 2FA code.',
+        ephemeral: true,
+      });
+      return;
+    }
+
+    // Lookup metadata only after visibility is verified
+    const resource = await repositories.resources.findMetadataById(resourceId);
+    if (!resource) {
+      await interaction.reply({
+        content: OPAQUE_REQUEST_ERROR,
+        ephemeral: true,
+      });
+      return;
+    }
+
+    const targetKey = action === 'secret.value.read' ? fieldName : null;
+    const reason = reasonInput?.trim() || `Requested ${action} via Discord command by <@${userId}>`;
+
     // Create new approval request via DomainPorts (which enqueues outbox events atomically)
     const result = await services.ports.createApprovalRequest(
       principal,
       resourceId,
-      'MANUAL_REQUEST',
-      null,
+      action,
+      targetKey,
       {
-        reason: `Requested via Discord command by <@${userId}>`,
+        reason,
       },
       interaction.id
     );
@@ -50,7 +105,7 @@ export async function handleRequestAccess(
     if (!result.success || !result.request) {
       logger.error('Failed to create approval request', { error: result.error });
       await interaction.reply({
-        content: `❌ Failed to create access request: ${result.error ?? 'Unknown error'}`,
+        content: OPAQUE_REQUEST_ERROR,
         ephemeral: true,
       });
       return;
@@ -59,14 +114,18 @@ export async function handleRequestAccess(
     logger.info('Approval request created via Discord command', {
       requestId: result.request.id,
       resourceId,
+      action,
       userId,
     });
+
+    const targetLine = targetKey ? `Field: \`${targetKey}\`` : 'Target: Linked 2FA code';
 
     await interaction.reply({
       content: [
         `📝 **Access request submitted for ${resource.name}**`,
         '',
         `Request ID: \`${result.request.id}\``,
+        targetLine,
         '',
         '_Guardians have been notified. You will be contacted when a decision is made._',
       ].join('\n'),

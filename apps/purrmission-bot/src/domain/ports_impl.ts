@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import type {
   DomainPorts,
   CreateProjectDTO,
@@ -18,27 +17,45 @@ import type {
   EvaluationResult,
 } from './models.js';
 import type { Repositories } from './repositories.js';
-import type { Prisma } from '@prisma/client';
 import { authFamilyForPrincipal, validatePrincipal } from './principal.js';
 import { hasCapability } from './policy.js';
 import { ProjectService } from './project.js';
-import { ResourceService, ApprovalService } from './services.js';
-import { AuditService, sanitizeUrlForAudit } from './audit.js';
+import { CallbackDestinationService, ResourceService, ApprovalService } from './services.js';
+import { AuditService } from './audit.js';
 import { AccessDeniedError } from './auth.js';
 import { resolveTargetVersions } from './target_versions.js';
-import { encryptValue } from '../infra/crypto.js';
 import { correlationStorage } from '../logging/correlationContext.js';
 import { logger } from '../logging/logger.js';
 
 export class DomainPortsImpl implements DomainPorts {
+  private readonly callbackDestinationService: CallbackDestinationService;
+
   constructor(
     private readonly projectService: ProjectService,
     private readonly resourceService: ResourceService,
     private readonly approvalService: ApprovalService,
     private readonly audit: AuditService,
-    private readonly repositories: Repositories
+    private readonly repositories: Repositories,
+    callbackDestinationService?: CallbackDestinationService
   ) {
     if (!audit) throw new TypeError('DomainPortsImpl requires an audit dependency.');
+    this.callbackDestinationService =
+      callbackDestinationService ??
+      new CallbackDestinationService(repositories, audit, repositories.transaction);
+  }
+
+  private async throwProjectVisibilityAwareDenied(
+    principal: Principal,
+    projectId: string,
+    explanation: string
+  ): Promise<never> {
+    const viewAuth = await hasCapability(this.repositories, principal, 'project.view', {
+      projectId,
+    });
+    if (!viewAuth.allowed) {
+      throw new NotFoundError('Project not found');
+    }
+    throw new ForbiddenError(explanation);
   }
 
   private ensureValidPrincipal(principal: Principal): void {
@@ -168,7 +185,7 @@ export class DomainPortsImpl implements DomainPorts {
         correlationId,
         payload: { reason: auth.safeExplanation },
       });
-      throw new ForbiddenError(auth.safeExplanation);
+      throw new NotFoundError('Project not found');
     }
     return project;
   }
@@ -205,7 +222,7 @@ export class DomainPortsImpl implements DomainPorts {
         correlationId,
         payload: { reason: auth.safeExplanation },
       });
-      throw new ForbiddenError(auth.safeExplanation);
+      await this.throwProjectVisibilityAwareDenied(principal, dto.projectId, auth.safeExplanation);
     }
 
     await this.projectService.addMember(dto.projectId, dto.memberUserId, dto.role, principal);
@@ -244,7 +261,7 @@ export class DomainPortsImpl implements DomainPorts {
         correlationId,
         payload: { reason: auth.safeExplanation },
       });
-      throw new ForbiddenError(auth.safeExplanation);
+      await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
     }
 
     await this.projectService.removeMember(projectId, memberUserId, principal);
@@ -282,7 +299,7 @@ export class DomainPortsImpl implements DomainPorts {
         correlationId,
         payload: { reason: auth.safeExplanation },
       });
-      throw new ForbiddenError(auth.safeExplanation);
+      await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
     }
 
     return this.projectService.listMembers(projectId);
@@ -323,7 +340,7 @@ export class DomainPortsImpl implements DomainPorts {
         correlationId,
         payload: { reason: auth.safeExplanation },
       });
-      throw new ForbiddenError(auth.safeExplanation);
+      await this.throwProjectVisibilityAwareDenied(principal, dto.projectId, auth.safeExplanation);
     }
 
     return this.projectService.createEnvironment(
@@ -368,7 +385,7 @@ export class DomainPortsImpl implements DomainPorts {
         correlationId,
         payload: { reason: auth.safeExplanation },
       });
-      throw new ForbiddenError(auth.safeExplanation);
+      await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
     }
 
     return this.projectService.listEnvironments(projectId);
@@ -407,7 +424,7 @@ export class DomainPortsImpl implements DomainPorts {
         correlationId,
         payload: { reason: auth.safeExplanation },
       });
-      throw new ForbiddenError(auth.safeExplanation);
+      await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
     }
 
     return this.projectService.getEnvironment(projectId, envSlug);
@@ -447,6 +464,9 @@ export class DomainPortsImpl implements DomainPorts {
 
     let directDecision: EvaluationResult | null = null;
     if (options?.grantId) {
+      if (!options.keys || options.keys.length === 0) {
+        throw new ForbiddenError('Grant-based secret reveal requires explicit key(s).');
+      }
       // Delegated access via grant
       const versions = await resolveTargetVersions(
         this.repositories,
@@ -508,7 +528,7 @@ export class DomainPortsImpl implements DomainPorts {
           correlationId,
           payload: { reason: auth.safeExplanation },
         });
-        throw new ForbiddenError(auth.safeExplanation);
+        await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
       }
       directDecision = auth;
     }
@@ -638,7 +658,7 @@ export class DomainPortsImpl implements DomainPorts {
         correlationId,
         payload: { reason: auth.safeExplanation },
       });
-      throw new ForbiddenError(auth.safeExplanation);
+      await this.throwProjectVisibilityAwareDenied(principal, dto.projectId, auth.safeExplanation);
     }
 
     await this.resourceService.setSecrets(env.resourceId, dto.secrets, principal);
@@ -654,232 +674,136 @@ export class DomainPortsImpl implements DomainPorts {
     return this.resourceService.revealTOTPCode(resourceId, principal, grantId, consentId);
   }
 
+  private normalizeCallbackError(err: unknown): never {
+    if (err instanceof Error && err.name === 'ForbiddenError' && !(err instanceof ForbiddenError)) {
+      throw new ForbiddenError(err.message);
+    }
+    if (err instanceof Error && err.name === 'NotFoundError' && !(err instanceof NotFoundError)) {
+      throw new NotFoundError(err.message);
+    }
+    throw err;
+  }
+
   // ---------------------------------------------------------------------------
-  // Webhooks & Callbacks
+  // Webhooks & Callbacks (delegated to CallbackDestinationService; supports standalone resources)
   // ---------------------------------------------------------------------------
   async registerCallback(
     principal: Principal,
     resourceId: string,
     url: string,
-    secret: string,
-    correlationId?: string
+    secret?: string,
+    _correlationId?: string
   ): Promise<CallbackDestinationDTO> {
     this.ensureValidPrincipal(principal);
-    const resource = await this.repositories.resources.findById(resourceId);
-    if (!resource) throw new NotFoundError('Resource not found');
+    let created;
+    try {
+      created = await this.callbackDestinationService.createDestination(
+        { resourceId, url, secret },
+        principal
+      );
+    } catch (err) {
+      this.normalizeCallbackError(err);
+    }
+    return {
+      id: created.destination.id,
+      resourceId: created.destination.resourceId,
+      url: created.destination.url,
+      status: created.destination.status,
+      enabled: created.destination.status === 'ACTIVE',
+      createdAt: created.destination.createdAt,
+      verificationToken: created.verificationToken,
+      ...(created.secretGenerated ? { secret: created.secret } : {}),
+    };
+  }
 
-    const env = await this.repositories.projects.findEnvironmentByResourceId(resourceId);
-    if (!env) throw new NotFoundError('Associated environment not found');
-
-    const auth = await hasCapability(this.repositories, principal, 'callback.destination.manage', {
-      projectId: env.projectId,
+  async verifyCallback(
+    principal: Principal,
+    resourceId: string,
+    callbackId: string,
+    verificationToken: string,
+    _correlationId?: string
+  ): Promise<CallbackDestinationDTO> {
+    this.ensureValidPrincipal(principal);
+    const viewAuth = await hasCapability(this.repositories, principal, 'resource.view', {
       resourceId,
     });
-    if (!auth.allowed) {
-      await this.audit.log({
-        eventFamily: 'AUTHORIZATION',
-        eventType: 'AUTHORIZATION_DECISION',
-        surface: 'DOMAIN',
-        operation: 'callback.register',
-        outcomeCode: 'DENIED',
-        decisionCode: auth.decisionCode,
-        reasonCode: auth.reasonCode,
-        authoritySources: auth.authoritySources,
-        targetType: 'RESOURCE',
-        targetId: resourceId,
-        actorType: principal.type,
-        principalId: principal.id,
-        actorId: principal.subjectId,
-        authKind: principal.authKind,
-        projectId: env.projectId,
-        resourceId,
-        correlationId,
-        payload: { reason: auth.safeExplanation },
-      });
-      throw new ForbiddenError(auth.safeExplanation);
+    const destination = await this.repositories.callbackDestinations.findMetadataById(callbackId);
+    if (!destination || destination.resourceId !== resourceId) {
+      if (!viewAuth.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
+      throw new NotFoundError('Callback destination not found');
     }
-
-    const created = await this.repositories.transaction(async (tx: Prisma.TransactionClient) => {
-      const verificationToken = crypto.randomUUID();
-      const challengeExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-      const destination = await this.repositories.callbackDestinations.create(
-        {
-          resourceId,
-          projectId: env.projectId,
-          url,
-          keyId: 'default',
-          encryptedSecret: encryptValue(secret),
-          status: 'PENDING_VERIFICATION',
-          verificationToken,
-          verificationChallengeExpiresAt: challengeExpiresAt,
-        },
-        tx
+    let updated;
+    try {
+      updated = await this.callbackDestinationService.verifyDestination(
+        callbackId,
+        verificationToken,
+        principal
       );
-      await this.audit.log(
-        {
-          eventFamily: 'RESOURCE_CONFIGURATION',
-          eventType: 'CALLBACK_REGISTER',
-          surface: 'DOMAIN',
-          operation: 'callback.register',
-          outcomeCode: 'SUCCESS',
-          capability: 'callback.destination.manage',
-          decisionCode: 'ALLOW',
-          reasonCode: auth.reasonCode,
-          authoritySources: auth.authoritySources,
-          targetType: 'RESOURCE',
-          targetId: resourceId,
-          actorType: principal.type,
-          principalId: principal.id,
-          actorId: principal.subjectId,
-          authKind: principal.authKind,
-          projectId: env.projectId,
-          resourceId,
-          correlationId,
-          payload: {
-            destinationId: destination.id,
-            url: sanitizeUrlForAudit(destination.url),
-            status: destination.status,
-          },
-        },
-        tx
-      );
-      return destination;
-    });
-
+    } catch (err) {
+      this.normalizeCallbackError(err);
+    }
     return {
-      id: created.id,
-      resourceId: created.resourceId,
-      url: created.url,
-      enabled: created.status === 'ACTIVE',
-      createdAt: created.createdAt,
+      id: updated.id,
+      resourceId: updated.resourceId,
+      url: updated.url,
+      status: updated.status,
+      enabled: updated.status === 'ACTIVE',
+      createdAt: updated.createdAt,
     };
   }
 
   async listCallbacks(
     principal: Principal,
     resourceId: string,
-    correlationId?: string
+    _correlationId?: string
   ): Promise<CallbackDestinationDTO[]> {
     this.ensureValidPrincipal(principal);
-    const env = await this.repositories.projects.findEnvironmentByResourceId(resourceId);
-    if (!env) throw new NotFoundError('Associated environment not found');
-
-    const auth = await hasCapability(this.repositories, principal, 'callback.destination.view', {
-      projectId: env.projectId,
-      resourceId,
-    });
-    if (!auth.allowed) {
-      await this.audit.log({
-        eventFamily: 'AUTHORIZATION',
-        eventType: 'AUTHORIZATION_DECISION',
-        surface: 'DOMAIN',
-        operation: 'callback.view',
-        outcomeCode: 'DENIED',
-        decisionCode: auth.decisionCode,
-        reasonCode: auth.reasonCode,
-        authoritySources: auth.authoritySources,
-        targetType: 'RESOURCE',
-        targetId: resourceId,
-        actorType: principal.type,
-        principalId: principal.id,
-        actorId: principal.subjectId,
-        authKind: principal.authKind,
-        projectId: env.projectId,
-        resourceId,
-        correlationId,
-        payload: { reason: auth.safeExplanation },
-      });
-      throw new ForbiddenError(auth.safeExplanation);
+    let dests;
+    try {
+      dests = await this.callbackDestinationService.listDestinations(resourceId, principal);
+    } catch (err) {
+      this.normalizeCallbackError(err);
     }
-
-    const dests = await this.repositories.callbackDestinations.findByResourceId(resourceId);
-    return dests.map(
-      (d: { id: string; resourceId: string; url: string; status: string; createdAt: Date }) => ({
-        id: d.id,
-        resourceId: d.resourceId,
-        url: d.url,
-        enabled: d.status === 'ACTIVE',
-        createdAt: d.createdAt,
-      })
-    );
+    return dests.map((d) => ({
+      id: d.id,
+      resourceId: d.resourceId,
+      url: d.url,
+      status: d.status,
+      enabled: d.status === 'ACTIVE',
+      createdAt: d.createdAt,
+    }));
   }
 
   async deleteCallback(
     principal: Principal,
     resourceId: string,
     callbackId: string,
-    correlationId?: string
+    _correlationId?: string
   ): Promise<void> {
     this.ensureValidPrincipal(principal);
-    const env = await this.repositories.projects.findEnvironmentByResourceId(resourceId);
-    if (!env) throw new NotFoundError('Associated environment not found');
-
     const auth = await hasCapability(this.repositories, principal, 'callback.destination.manage', {
-      projectId: env.projectId,
       resourceId,
     });
     if (!auth.allowed) {
-      await this.audit.log({
-        eventFamily: 'AUTHORIZATION',
-        eventType: 'AUTHORIZATION_DECISION',
-        surface: 'DOMAIN',
-        operation: 'callback.delete',
-        outcomeCode: 'DENIED',
-        decisionCode: auth.decisionCode,
-        reasonCode: auth.reasonCode,
-        authoritySources: auth.authoritySources,
-        targetType: 'RESOURCE',
-        targetId: resourceId,
-        actorType: principal.type,
-        principalId: principal.id,
-        actorId: principal.subjectId,
-        authKind: principal.authKind,
-        projectId: env.projectId,
+      const viewAuth = await hasCapability(this.repositories, principal, 'resource.view', {
         resourceId,
-        correlationId,
-        payload: { reason: auth.safeExplanation },
       });
+      if (!viewAuth.allowed) {
+        throw new NotFoundError('Resource not found');
+      }
       throw new ForbiddenError(auth.safeExplanation);
     }
-
-    const callback = await this.repositories.callbackDestinations.findById(callbackId);
-    if (!callback) {
+    const callback = await this.repositories.callbackDestinations.findMetadataById(callbackId);
+    if (!callback || callback.resourceId !== resourceId) {
       throw new NotFoundError('Callback destination not found');
     }
-    if (callback.resourceId !== resourceId) {
-      throw new ForbiddenError('Callback destination does not belong to the requested resource');
+    try {
+      await this.callbackDestinationService.deleteDestination(callbackId, principal);
+    } catch (err) {
+      this.normalizeCallbackError(err);
     }
-
-    const remove = async (tx?: import('@prisma/client').Prisma.TransactionClient) => {
-      await this.repositories.callbackDestinations.delete(callbackId, tx);
-      await this.audit.log(
-        {
-          eventFamily: 'RESOURCE_CONFIGURATION',
-          eventType: 'CALLBACK_DELETE',
-          surface: 'DOMAIN',
-          operation: 'callback.delete',
-          outcomeCode: 'SUCCESS',
-          capability: 'callback.destination.manage',
-          decisionCode: 'ALLOW',
-          reasonCode: auth.reasonCode,
-          authoritySources: auth.authoritySources,
-          targetType: 'RESOURCE',
-          targetId: resourceId,
-          actorType: principal.type,
-          principalId: principal.id,
-          actorId: principal.subjectId,
-          authKind: principal.authKind,
-          projectId: env.projectId,
-          resourceId,
-          correlationId,
-          payload: {
-            destinationId: callbackId,
-          },
-        },
-        tx
-      );
-    };
-    await this.repositories.transaction(remove);
   }
 
   // ---------------------------------------------------------------------------
@@ -952,7 +876,11 @@ export class DomainPortsImpl implements DomainPorts {
     decision: 'APPROVE' | 'DENY',
     consentId?: string,
     _correlationId?: string
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    errorCode?: 'NOT_FOUND' | 'FORBIDDEN' | 'CONFLICT';
+  }> {
     this.ensureValidPrincipal(principal);
     if (principal.type === 'SERVICE') {
       throw new ForbiddenError('Service principals cannot resolve approval requests');
@@ -965,7 +893,11 @@ export class DomainPortsImpl implements DomainPorts {
     principal: Principal,
     requestId: string,
     _correlationId?: string
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    errorCode?: 'NOT_FOUND' | 'FORBIDDEN' | 'CONFLICT';
+  }> {
     this.ensureValidPrincipal(principal);
     return this.approvalService.cancelApprovalRequest(requestId, principal);
   }

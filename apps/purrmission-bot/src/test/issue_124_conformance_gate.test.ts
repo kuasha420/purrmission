@@ -519,29 +519,29 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         {
           role: 'Guardian-only',
           token: tokenGuardianA,
-          projectView: 403,
-          envCreate: 403,
+          projectView: 404,
+          envCreate: 404,
           secretMeta: 403,
-          secretWrite: 403,
-          secretReveal: 403,
+          secretWrite: 404,
+          secretReveal: 404,
         },
         {
           role: 'Requester',
           token: tokenRequesterA,
-          projectView: 403,
-          envCreate: 403,
-          secretMeta: 403,
-          secretWrite: 403,
-          secretReveal: 403,
+          projectView: 404,
+          envCreate: 404,
+          secretMeta: 404,
+          secretWrite: 404,
+          secretReveal: 404,
         },
         {
           role: 'Cross-project Owner B',
           token: tokenOwnerB,
-          projectView: 403,
-          envCreate: 403,
-          secretMeta: 403,
-          secretWrite: 403,
-          secretReveal: 403,
+          projectView: 404,
+          envCreate: 404,
+          secretMeta: 404,
+          secretWrite: 404,
+          secretReveal: 404,
         },
       ];
 
@@ -597,21 +597,21 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         }
       }
 
-      // Cross-resource check: Owner A cannot read Project B's secrets or Resource B's fields
+      // Cross-resource check: Owner A cannot enumerate Project B's secrets or Resource B's fields (404)
       const crossReveal = await server.inject({
         method: 'POST',
         url: `/api/projects/${projectBId}/environments/${envBId}/secrets/reveal`,
         headers: { Authorization: `Bearer ${tokenOwnerA}` },
         payload: { keys: ['PEER_SECRET'] },
       });
-      assert.equal(crossReveal.statusCode, 403);
+      assert.equal(crossReveal.statusCode, 404);
 
       const crossFieldMeta = await server.inject({
         method: 'GET',
         url: `/api/resources/${resourceBId}/fields`,
         headers: { Authorization: `Bearer ${tokenOwnerA}` },
       });
-      assert.equal(crossFieldMeta.statusCode, 403);
+      assert.equal(crossFieldMeta.statusCode, 404);
 
       const crossFieldReveal = await server.inject({
         method: 'POST',
@@ -619,7 +619,7 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         headers: { Authorization: `Bearer ${tokenOwnerA}` },
         payload: { name: 'PEER_SECRET' },
       });
-      assert.equal(crossFieldReveal.statusCode, 403);
+      assert.equal(crossFieldReveal.statusCode, 404);
 
       // Direct domain createField/deleteField enforce capability and record WRITER authority
       await assert.rejects(
@@ -1206,7 +1206,7 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         headers: { Authorization: `Bearer ${tokenRequesterA}` },
         payload: { keys: ['SECRET_ALPHA'] },
       });
-      assert.equal(noGrantRes.statusCode, 403);
+      assert.equal(noGrantRes.statusCode, 404);
 
       // Stale target version invalidation: issue fresh grant, mutate secret, consume must fail!
       const req2 = await services.ports.createApprovalRequest(
@@ -1334,7 +1334,7 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         headers: { Authorization: `Bearer ${tokenOwnerA}` },
         payload: { totpAccountId: totpAccount.id, consentId: linkConsent.id },
       });
-      assert.equal(linkReplay.statusCode, 401);
+      assert.equal(linkReplay.statusCode, 409);
 
       // 3. Delegated TOTP reveal: two requests racing on ONE delegation consent -> exactly 1 wins
       const reqPrincipal = await services.auth.validateToken(tokenRequesterA, { audience: 'cli' });
@@ -1424,7 +1424,7 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         headers: { Authorization: `Bearer ${tokenRequesterA}` },
         payload: { grantId: consentWinners[0].grant.id },
       });
-      assert.equal(codeReplay.statusCode, 401);
+      assert.equal(codeReplay.statusCode, 403);
     });
   });
 
@@ -2008,7 +2008,7 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         headers: { authorization: `Bearer ${requesterCliToken}` },
         payload: { keys: ['API_TOKEN'] },
       });
-      assert.equal(reqDirectPull.statusCode, 403);
+      assert.equal(reqDirectPull.statusCode, 404);
 
       const reqPrincipal = await services.auth.validateToken(requesterCliToken, {
         audience: 'cli',

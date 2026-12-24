@@ -4,7 +4,7 @@ import { createInMemoryRepositories } from './repositories.mock.js';
 import type { Repositories } from './repositories.js';
 import { createServices, Services } from './services.js';
 import { createDiscordPrincipal, createServicePrincipal } from './principal.js';
-import { ForbiddenError } from './ports.js';
+import { ForbiddenError, NotFoundError } from './ports.js';
 import { ValidationError } from './errors.js';
 
 describe('DomainPortsImpl Shared Adapter Contracts', () => {
@@ -97,7 +97,7 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
         async () => {
           await services.ports.getProject(outsiderPrincipal, p1.id);
         },
-        (err) => err instanceof ForbiddenError
+        (err) => err instanceof NotFoundError
       );
 
       const nonexistent = await services.ports.getProject(ownerPrincipal, 'nonexistent-id');
@@ -131,12 +131,12 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
       assert.equal(members.length, 1);
       assert.equal(members[0].userId, 'user-writer');
 
-      // Outsider cannot list members
+      // Outsider cannot list members (non-enumerating NotFoundError)
       await assert.rejects(
         async () => {
           await services.ports.listProjectMembers(outsiderPrincipal, project.id);
         },
-        (err) => err instanceof ForbiddenError
+        (err) => err instanceof NotFoundError
       );
 
       // Owner can remove member
@@ -248,14 +248,14 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
         async () => {
           await services.ports.listEnvironments(outsiderPrincipal, project.id);
         },
-        (err) => err instanceof ForbiddenError
+        (err) => err instanceof NotFoundError
       );
 
       await assert.rejects(
         async () => {
           await services.ports.getEnvironment(outsiderPrincipal, project.id, 'dev');
         },
-        (err) => err instanceof ForbiddenError
+        (err) => err instanceof NotFoundError
       );
     });
   });
@@ -491,7 +491,7 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
             writerPrincipal,
             resourceId,
             'https://webhook.example.com/events',
-            'secret'
+            'secret-value-123456'
           );
         },
         (err) => err instanceof ForbiddenError
@@ -517,11 +517,18 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
         role: 'GUARDIAN',
       });
 
+      await services.resource.createField(
+        resourceId,
+        'DATABASE_URL',
+        'postgres://test',
+        ownerPrincipal
+      );
+
       // 1. Create approval request
       const createRes = await services.ports.createApprovalRequest(
         writerPrincipal,
         resourceId,
-        'SECRET_READ',
+        'secret.value.read',
         'DATABASE_URL',
         { reason: 'Production debugging' }
       );
@@ -578,10 +585,17 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
       assert.ok(env.resourceId);
       const resourceId = env.resourceId;
 
+      await services.resource.createField(
+        resourceId,
+        'DATABASE_URL',
+        'postgres://test',
+        ownerPrincipal
+      );
+
       const createRes = await services.ports.createApprovalRequest(
         writerPrincipal,
         resourceId,
-        'SECRET_READ',
+        'secret.value.read',
         'DATABASE_URL'
       );
       assert.ok(createRes.request);
@@ -649,6 +663,33 @@ describe('DomainPortsImpl Shared Adapter Contracts', () => {
         ),
         ForbiddenError
       );
+    });
+
+    it('rejects unscoped bulk-secret grants and requests (P1-5)', async () => {
+      const project = await services.ports.createProject(ownerPrincipal, { name: 'ScopedApp' });
+      const env = await services.ports.createEnvironment(ownerPrincipal, {
+        projectId: project.id,
+        name: 'Prod',
+        slug: 'prod',
+      });
+      assert.ok(env.resourceId);
+
+      // Grant-based revealSecrets without keys must fail closed
+      await assert.rejects(
+        services.ports.revealSecrets(ownerPrincipal, project.id, env.id, {
+          grantId: '00000000-0000-4000-8000-000000000001',
+        }),
+        ForbiddenError
+      );
+
+      // Request creation for secret.value.read without explicit keys fails closed
+      const res = await services.ports.createApprovalRequest(
+        writerPrincipal,
+        env.resourceId,
+        'secret.value.read',
+        null
+      );
+      assert.equal(res.success, false);
     });
   });
 });
