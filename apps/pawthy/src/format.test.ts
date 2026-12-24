@@ -3,17 +3,24 @@ import assert from 'node:assert';
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
-import axios from 'axios';
 import {
   resolveFileAndFormat,
   flattenSecrets,
   deserializeSecrets,
   serializeSecrets,
   getDefaultFilename,
+  type SecretFormat,
 } from './format.js';
 import { pullCommand } from './commands/pull.js';
 import { pushCommand } from './commands/push.js';
 import { config } from './config.js';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
 
 describe('Format Module (Issue #64)', () => {
   describe('getDefaultFilename', () => {
@@ -27,8 +34,10 @@ describe('Format Module (Issue #64)', () => {
 
   describe('resolveFileAndFormat', () => {
     it('defaults to .env and env format when no options provided', () => {
-      const res = resolveFileAndFormat(undefined, undefined);
-      assert.deepStrictEqual(res, { file: '.env', format: 'env' });
+      assert.deepStrictEqual(resolveFileAndFormat(undefined, undefined), {
+        file: '.env',
+        format: 'env',
+      });
     });
 
     it('resolves explicit format flag with default file names', () => {
@@ -71,16 +80,17 @@ describe('Format Module (Issue #64)', () => {
         file: 'custom.toml',
         format: 'toml',
       });
-      assert.deepStrictEqual(resolveFileAndFormat('.env'), {
-        file: '.env',
-        format: 'env',
-      });
+      assert.deepStrictEqual(resolveFileAndFormat('.env'), { file: '.env', format: 'env' });
       assert.deepStrictEqual(resolveFileAndFormat('.env.local'), {
         file: '.env.local',
         format: 'env',
       });
-      assert.deepStrictEqual(resolveFileAndFormat('.env.production'), {
-        file: '.env.production',
+      assert.deepStrictEqual(resolveFileAndFormat('.env.staging.local'), {
+        file: '.env.staging.local',
+        format: 'env',
+      });
+      assert.deepStrictEqual(resolveFileAndFormat('my_secrets.env'), {
+        file: 'my_secrets.env',
         format: 'env',
       });
     });
@@ -92,6 +102,10 @@ describe('Format Module (Issue #64)', () => {
       });
       assert.deepStrictEqual(resolveFileAndFormat('config.json', 'yaml'), {
         file: 'config.json',
+        format: 'yaml',
+      });
+      assert.deepStrictEqual(resolveFileAndFormat('config.toml', 'yml'), {
+        file: 'config.toml',
         format: 'yaml',
       });
     });
@@ -117,87 +131,96 @@ describe('Format Module (Issue #64)', () => {
 
   describe('flattenSecrets and primitive coercion', () => {
     it('coerces primitive numbers, booleans, and nulls to string', () => {
-      const input = {
-        str: 'hello',
-        num: 123,
-        boolTrue: true,
-        boolFalse: false,
-        nullVal: null,
-      };
-      const expected = {
-        str: 'hello',
-        num: '123',
-        boolTrue: 'true',
-        boolFalse: 'false',
-        nullVal: '',
-      };
-      assert.deepStrictEqual(flattenSecrets(input), expected);
+      assert.deepStrictEqual(
+        flattenSecrets({
+          str: 'hello',
+          num: 123,
+          boolTrue: true,
+          boolFalse: false,
+          nullVal: null,
+        }),
+        {
+          str: 'hello',
+          num: '123',
+          boolTrue: 'true',
+          boolFalse: 'false',
+          nullVal: '',
+        }
+      );
     });
 
     it('flattens nested object structures with dot notation', () => {
-      const input = {
-        app: {
-          name: 'Purrmission',
-          port: 3000,
-        },
-        database: {
-          connection: {
-            host: 'localhost',
-            ssl: false,
-          },
-        },
-      };
-      const expected = {
-        'app.name': 'Purrmission',
-        'app.port': '3000',
-        'database.connection.host': 'localhost',
-        'database.connection.ssl': 'false',
-      };
-      assert.deepStrictEqual(flattenSecrets(input), expected);
+      assert.deepStrictEqual(
+        flattenSecrets({
+          app: { name: 'Purrmission', port: 3000 },
+          database: { connection: { host: 'localhost', ssl: false } },
+        }),
+        {
+          'app.name': 'Purrmission',
+          'app.port': '3000',
+          'database.connection.host': 'localhost',
+          'database.connection.ssl': 'false',
+        }
+      );
     });
   });
 
-  describe('deserializeSecrets', () => {
+  describe('deserializeSecrets & quote handling', () => {
     it('deserializes .env format content', () => {
-      const content = 'FOO=bar\nBAZ=123\n';
-      const res = deserializeSecrets(content, 'env', '.env');
-      assert.deepStrictEqual(res, { FOO: 'bar', BAZ: '123' });
-    });
-
-    it('deserializes JSON format content with flattening and primitive coercion', () => {
-      const content = JSON.stringify({
+      assert.deepStrictEqual(deserializeSecrets('FOO=bar\nBAZ=123\n', 'env', '.env'), {
         FOO: 'bar',
-        PORT: 8080,
-        DEBUG: true,
-        db: { host: 'localhost' },
-      });
-      const res = deserializeSecrets(content, 'json', 'secrets.json');
-      assert.deepStrictEqual(res, {
-        FOO: 'bar',
-        PORT: '8080',
-        DEBUG: 'true',
-        'db.host': 'localhost',
+        BAZ: '123',
       });
     });
 
-    it('deserializes YAML format content', () => {
-      const content = 'FOO: bar\nPORT: 8080\ndb:\n  host: localhost\n';
-      const res = deserializeSecrets(content, 'yaml', 'secrets.yaml');
-      assert.deepStrictEqual(res, {
-        FOO: 'bar',
-        PORT: '8080',
-        'db.host': 'localhost',
-      });
+    it('only unescapes \\" inside double-quoted .env values and keeps backslashes literal inside single quotes', () => {
+      const content = [
+        'DOUBLE="hello \\"world\\""',
+        'SINGLE=\'hello \\"world\\"\'',
+        "SINGLE_TRAILING_BS='C:\\path\\'",
+        'UNQUOTED=foo\\"bar',
+        'export EXPORTED_DBL="say \\"hi\\""',
+      ].join('\n');
+
+      const parsed = deserializeSecrets(content, 'env', '.env');
+      assert.strictEqual(parsed.DOUBLE, 'hello "world"');
+      assert.strictEqual(parsed.SINGLE, 'hello \\"world\\"');
+      assert.strictEqual(parsed.SINGLE_TRAILING_BS, 'C:\\path\\');
+      assert.strictEqual(parsed.UNQUOTED, 'foo\\"bar');
+      assert.strictEqual(parsed.EXPORTED_DBL, 'say "hi"');
     });
 
-    it('deserializes TOML format content', () => {
-      const content = 'FOO = "bar"\nPORT = 8080\n[db]\nhost = "localhost"\n';
-      const res = deserializeSecrets(content, 'toml', 'secrets.toml');
-      assert.deepStrictEqual(res, {
-        FOO: 'bar',
-        PORT: '8080',
-        'db.host': 'localhost',
-      });
+    it('preserves trailing backslash single-quoted values during mergeEnvSecrets', () => {
+      const existing = "WIN_PATH='C:\\old\\' # keep comment\n";
+      const merged = serializeSecrets({ WIN_PATH: 'C:\\new\\' }, 'env', existing);
+      assert.strictEqual(merged, "WIN_PATH='C:\\new\\' # keep comment\n");
+    });
+
+    it('deserializes JSON, YAML, and TOML format content with flattening', () => {
+      assert.deepStrictEqual(
+        deserializeSecrets(
+          JSON.stringify({ FOO: 'bar', PORT: 8080, DEBUG: true, db: { host: 'localhost' } }),
+          'json',
+          'secrets.json'
+        ),
+        { FOO: 'bar', PORT: '8080', DEBUG: 'true', 'db.host': 'localhost' }
+      );
+      assert.deepStrictEqual(
+        deserializeSecrets(
+          'FOO: bar\nPORT: 8080\ndb:\n  host: localhost\n',
+          'yaml',
+          'secrets.yaml'
+        ),
+        { FOO: 'bar', PORT: '8080', 'db.host': 'localhost' }
+      );
+      assert.deepStrictEqual(
+        deserializeSecrets(
+          'FOO = "bar"\nPORT = 8080\n[db]\nhost = "localhost"\n',
+          'toml',
+          'secrets.toml'
+        ),
+        { FOO: 'bar', PORT: '8080', 'db.host': 'localhost' }
+      );
     });
 
     it('returns empty object for empty content', () => {
@@ -206,107 +229,94 @@ describe('Format Module (Issue #64)', () => {
       assert.deepStrictEqual(deserializeSecrets('', 'toml', 'secrets.toml'), {});
     });
 
-    it('throws error for malformed JSON file syntax', () => {
+    it('throws error for malformed JSON, YAML, and TOML syntax', () => {
       assert.throws(
         () => deserializeSecrets('{ invalid json ', 'json', 'secrets.json'),
-        (err: Error) => err.message.includes('Could not parse JSON file at secrets.json')
+        /Could not parse JSON file at secrets.json/
       );
-    });
-
-    it('throws error for malformed YAML file syntax', () => {
       assert.throws(
         () => deserializeSecrets('FOO: [unclosed array', 'yaml', 'secrets.yaml'),
-        (err: Error) => err.message.includes('Could not parse YAML file at secrets.yaml')
+        /Could not parse YAML file at secrets.yaml/
       );
-    });
-
-    it('throws error for malformed TOML file syntax', () => {
       assert.throws(
         () => deserializeSecrets('FOO = invalid toml', 'toml', 'secrets.toml'),
-        (err: Error) => err.message.includes('Could not parse TOML file at secrets.toml')
+        /Could not parse TOML file at secrets.toml/
       );
     });
 
     it('throws error when top-level structure is not a key-value object', () => {
       assert.throws(
         () => deserializeSecrets('[1, 2, 3]', 'json', 'secrets.json'),
-        (err: Error) =>
-          err.message.includes(
-            'Invalid content in secrets.json. Top-level structure must be a key-value object.'
-          )
+        /Top-level structure must be a key-value object\./
       );
       assert.throws(
         () => deserializeSecrets('"just a string"', 'json', 'secrets.json'),
-        (err: Error) => err.message.includes('Top-level structure must be a key-value object.')
+        /Top-level structure must be a key-value object\./
+      );
+      assert.throws(
+        () => deserializeSecrets('- item1\n- item2', 'yaml', 'secrets.yaml'),
+        /Top-level structure must be a key-value object\./
       );
     });
   });
 
   describe('serializeSecrets & Roundtripping', () => {
-    const testSecrets = {
+    const specialSecrets: Record<string, string> = {
       API_KEY: 'secret_123',
-      PORT: '3000',
-      ENABLE_FEATURE: 'true',
+      EQUALS_KEY: 'abc=def=123',
+      COLON_KEY: 'http://localhost:8080/api:v1',
+      DOUBLE_QUOTE_KEY: 'say "hello" world',
+      SINGLE_QUOTE_KEY: "don't stop believing",
+      HASH_KEY: 'color#ff0000#bg',
+      NEWLINE_KEY: 'line1\nline2\nline3',
+      CRLF_KEY: 'line1\r\nline2',
+      SPACES_KEY: '   leading and trailing spaces   ',
+      UNICODE_KEY: 'Pawthy Secrets €100 日本語',
+      EMPTY_KEY: '',
+      COMBINED_KEY: 'a=b:c "d" \'e\' #f \n g',
     };
 
-    it('roundtrips ENV format', () => {
-      const serialized = serializeSecrets(testSecrets, 'env');
-      const deserialized = deserializeSecrets(serialized, 'env', '.env');
-      assert.deepStrictEqual(deserialized, testSecrets);
-    });
+    const formats: SecretFormat[] = ['env', 'json', 'yaml', 'toml'];
 
-    it('roundtrips JSON format', () => {
-      const serialized = serializeSecrets(testSecrets, 'json');
-      const deserialized = deserializeSecrets(serialized, 'json', 'secrets.json');
-      assert.deepStrictEqual(deserialized, testSecrets);
-    });
+    for (const fmt of formats) {
+      it(`roundtrips special characters, CRLF, and unicode in ${fmt.toUpperCase()}`, () => {
+        const serialized = serializeSecrets(specialSecrets, fmt);
+        const deserialized = deserializeSecrets(serialized, fmt, `test.${fmt}`);
 
-    it('roundtrips YAML format', () => {
-      const serialized = serializeSecrets(testSecrets, 'yaml');
-      const deserialized = deserializeSecrets(serialized, 'yaml', 'secrets.yaml');
-      assert.deepStrictEqual(deserialized, testSecrets);
-    });
-
-    it('roundtrips TOML format', () => {
-      const serialized = serializeSecrets(testSecrets, 'toml');
-      const deserialized = deserializeSecrets(serialized, 'toml', 'secrets.toml');
-      assert.deepStrictEqual(deserialized, testSecrets);
-    });
-
-    it('merges secrets into existing JSON file', () => {
-      const existing = JSON.stringify({ EXISTING: 'old', API_KEY: 'old_key' }, null, 2);
-      const serialized = serializeSecrets(testSecrets, 'json', existing);
-      const deserialized = deserializeSecrets(serialized, 'json', 'secrets.json');
-      assert.deepStrictEqual(deserialized, {
-        EXISTING: 'old',
-        API_KEY: 'secret_123',
-        PORT: '3000',
-        ENABLE_FEATURE: 'true',
+        const expected =
+          fmt === 'env'
+            ? { ...specialSecrets, CRLF_KEY: specialSecrets.CRLF_KEY.replace(/\r\n/g, '\n') }
+            : specialSecrets;
+        assert.deepStrictEqual(deserialized, expected);
       });
-    });
+    }
 
-    it('merges secrets into existing YAML file', () => {
-      const existing = 'EXISTING: old\nAPI_KEY: old_key\n';
-      const serialized = serializeSecrets(testSecrets, 'yaml', existing);
-      const deserialized = deserializeSecrets(serialized, 'yaml', 'secrets.yaml');
-      assert.deepStrictEqual(deserialized, {
-        EXISTING: 'old',
-        API_KEY: 'secret_123',
-        PORT: '3000',
-        ENABLE_FEATURE: 'true',
-      });
-    });
-
-    it('merges secrets into existing TOML file', () => {
-      const existing = 'EXISTING = "old"\nAPI_KEY = "old_key"\n';
-      const serialized = serializeSecrets(testSecrets, 'toml', existing);
-      const deserialized = deserializeSecrets(serialized, 'toml', 'secrets.toml');
-      assert.deepStrictEqual(deserialized, {
-        EXISTING: 'old',
-        API_KEY: 'secret_123',
-        PORT: '3000',
-        ENABLE_FEATURE: 'true',
-      });
+    it('merges secrets into existing JSON, YAML, and TOML files', () => {
+      const base = { API_KEY: 'new_key', PORT: '3000' };
+      assert.deepStrictEqual(
+        deserializeSecrets(
+          serializeSecrets(base, 'json', JSON.stringify({ EXISTING: 'old', API_KEY: 'old' })),
+          'json',
+          'secrets.json'
+        ),
+        { EXISTING: 'old', API_KEY: 'new_key', PORT: '3000' }
+      );
+      assert.deepStrictEqual(
+        deserializeSecrets(
+          serializeSecrets(base, 'yaml', 'EXISTING: old\nAPI_KEY: old\n'),
+          'yaml',
+          'secrets.yaml'
+        ),
+        { EXISTING: 'old', API_KEY: 'new_key', PORT: '3000' }
+      );
+      assert.deepStrictEqual(
+        deserializeSecrets(
+          serializeSecrets(base, 'toml', 'EXISTING = "old"\nAPI_KEY = "old"\n'),
+          'toml',
+          'secrets.toml'
+        ),
+        { EXISTING: 'old', API_KEY: 'new_key', PORT: '3000' }
+      );
     });
   });
 
@@ -366,45 +376,26 @@ describe('Format Module (Issue #64)', () => {
 
     afterEach(async () => {
       mock.restoreAll();
-      try {
-        await fs.rm(tempDir, { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
     });
 
     it('pawthy pull with --format json writes secrets.json', async () => {
-      mock.method(
-        axios,
-        'post',
-        async (): Promise<{ status: number; data: unknown }> => ({
-          status: 200,
-          data: { secrets: { DB_HOST: 'localhost', PORT: '5432' } },
-        })
+      mock.method(globalThis, 'fetch', async () =>
+        jsonResponse({ secrets: { DB_HOST: 'localhost', PORT: '5432' } })
       );
 
       await pullCommand.parseAsync(['node', 'pawthy', 'pull', '-F', 'json']);
 
-      const filePath = path.join(tempDir, 'secrets.json');
-      const fileContent = await fs.readFile(filePath, 'utf-8');
-      const parsed = JSON.parse(fileContent);
-      assert.deepStrictEqual(parsed, { DB_HOST: 'localhost', PORT: '5432' });
+      const fileContent = await fs.readFile(path.join(tempDir, 'secrets.json'), 'utf-8');
+      assert.deepStrictEqual(JSON.parse(fileContent), { DB_HOST: 'localhost', PORT: '5432' });
     });
 
     it('pawthy pull auto-detects .yaml file extension', async () => {
-      mock.method(
-        axios,
-        'post',
-        async (): Promise<{ status: number; data: unknown }> => ({
-          status: 200,
-          data: { secrets: { SERVICE: 'auth' } },
-        })
-      );
+      mock.method(globalThis, 'fetch', async () => jsonResponse({ secrets: { SERVICE: 'auth' } }));
 
       await pullCommand.parseAsync(['node', 'pawthy', 'pull', '-f', 'config.yaml']);
 
-      const filePath = path.join(tempDir, 'config.yaml');
-      const fileContent = await fs.readFile(filePath, 'utf-8');
+      const fileContent = await fs.readFile(path.join(tempDir, 'config.yaml'), 'utf-8');
       assert.ok(fileContent.includes('SERVICE: auth'));
     });
 
@@ -412,10 +403,10 @@ describe('Format Module (Issue #64)', () => {
       await fs.writeFile(path.join(tempDir, 'secrets.toml'), 'KEY = "value_123"\nNUM = 42\n');
 
       let pushedPayload: Record<string, string> | null = null;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      mock.method(axios, 'put', async (_url: string, body: any): Promise<any> => {
-        pushedPayload = body.secrets;
-        return { status: 200, data: { success: true } };
+      mock.method(globalThis, 'fetch', async (_url: string | URL | Request, init?: RequestInit) => {
+        const parsed = JSON.parse(String(init?.body)) as { secrets: Record<string, string> };
+        pushedPayload = parsed.secrets;
+        return jsonResponse({ success: true });
       });
 
       await pushCommand.parseAsync(['node', 'pawthy', 'push', '-f', 'secrets.toml', '--force']);
@@ -430,10 +421,10 @@ describe('Format Module (Issue #64)', () => {
       );
 
       let pushedPayload: Record<string, string> | null = null;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      mock.method(axios, 'put', async (_url: string, body: any): Promise<any> => {
-        pushedPayload = body.secrets;
-        return { status: 200, data: { success: true } };
+      mock.method(globalThis, 'fetch', async (_url: string | URL | Request, init?: RequestInit) => {
+        const parsed = JSON.parse(String(init?.body)) as { secrets: Record<string, string> };
+        pushedPayload = parsed.secrets;
+        return jsonResponse({ success: true });
       });
 
       await pushCommand.parseAsync([
@@ -474,7 +465,6 @@ describe('Format Module (Issue #64)', () => {
 
     it('pawthy push fails gracefully on syntax error in JSON file', async () => {
       await fs.writeFile(path.join(tempDir, 'secrets.json'), '{ bad json content ');
-
       await assert.rejects(
         () => pushCommand.parseAsync(['node', 'pawthy', 'push', '-f', 'secrets.json']),
         /process.exit called with 1/

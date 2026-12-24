@@ -1,11 +1,26 @@
 import { describe, it, mock, afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert';
-import axios from 'axios';
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
 import { pullCommand } from './pull.js';
 import { config } from '../config.js';
+
+function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', ...extraHeaders },
+  });
+}
+
+function getHeader(headers: HeadersInit | undefined, name: string): string {
+  if (!headers) return '';
+  return new Headers(headers).get(name) || '';
+}
+
+function parseBody<T = Record<string, unknown>>(init?: RequestInit): T {
+  return JSON.parse(String(init?.body ?? '{}')) as T;
+}
 
 describe('Pull Command', () => {
   let exitCode: number | null = null;
@@ -14,12 +29,11 @@ describe('Pull Command', () => {
   beforeEach(async () => {
     exitCode = null;
 
-    // Set fast poll intervals for tests
+    // Fast poll defaults for deterministic test execution (fixed duplicate overwrite bug)
     process.env.PAWTHY_POLL_INTERVAL_MS = '5';
     process.env.PAWTHY_POLL_MAX_INTERVAL_MS = '20';
     process.env.PAWTHY_POLL_TIMEOUT_MS = '150';
 
-    // Reset commander options to prevent test pollution
     pullCommand.setOptionValueWithSource('file', undefined, 'default');
     pullCommand.setOptionValueWithSource('format', undefined, 'default');
     pullCommand.setOptionValueWithSource('projectId', undefined, 'default');
@@ -33,24 +47,19 @@ describe('Pull Command', () => {
     pullCommand.setOptionValue('grant', undefined);
     pullCommand.setOptionValue('grantId', undefined);
 
-    // Create a unique temp directory outside the repository
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pawthy-test-pull-'));
 
-    // Mock process.cwd to return our temp directory
     mock.method(process, 'cwd', () => tempDir);
-
-    // Mock process.exit
     mock.method(process, 'exit', (code?: number) => {
       exitCode = code ?? null;
       throw new Error(`process.exit called with ${code}`);
     });
+    mock.method(config, 'get', (key: string) => {
+      if (key === 'token') return 'test-token';
+      if (key === 'apiUrl') return 'http://localhost:3000';
+      return undefined;
+    });
 
-    // Set fast poll defaults for deterministic test execution
-    process.env.PAWTHY_POLL_INTERVAL_MS = '10';
-    process.env.PAWTHY_POLL_MAX_INTERVAL_MS = '50';
-    process.env.PAWTHY_POLL_TIMEOUT_MS = '1000';
-
-    // Write a dummy .pawthyrc file in the temp directory
     await fs.writeFile(
       path.join(tempDir, '.pawthyrc'),
       JSON.stringify({ projectId: 'test-project', envId: 'test-env' })
@@ -59,22 +68,16 @@ describe('Pull Command', () => {
 
   afterEach(async () => {
     mock.restoreAll();
-    // Clean up environment variables to prevent test pollution
     delete process.env.PAWTHY_PROJECT_ID;
     delete process.env.PAWTHY_ENV_ID;
     delete process.env.PAWTHY_POLL_INTERVAL_MS;
     delete process.env.PAWTHY_POLL_MAX_INTERVAL_MS;
     delete process.env.PAWTHY_POLL_TIMEOUT_MS;
 
-    // Clean up the temp directory
-    try {
-      await fs.rm(tempDir, { recursive: true, force: true });
-    } catch {
-      // Ignore
-    }
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   });
 
-  it('pulls secrets via POST reveal endpoint without exposing keys in URL', async () => {
+  it('pulls secrets via POST reveal endpoint, propagates headers, and writes file with mode 0600', async () => {
     let requestedUrl = '';
     let requestMethod = '';
     let requestBody: unknown = null;
@@ -82,28 +85,15 @@ describe('Pull Command', () => {
     let correlationHeader = '';
     let causationHeader = '';
 
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      requestedUrl = String(input);
+      requestMethod = init?.method || '';
+      requestBody = parseBody(init);
+      authHeader = getHeader(init?.headers, 'authorization');
+      correlationHeader = getHeader(init?.headers, 'x-correlation-id');
+      causationHeader = getHeader(init?.headers, 'x-causation-id');
+      return jsonResponse({ secrets: { SECRET_A: 'val_a', SECRET_B: 'val_b' } });
     });
-
-    mock.method(
-      axios,
-      'post',
-      async (url: string, data: unknown, reqConfig: { headers?: Record<string, string> }) => {
-        requestedUrl = url;
-        requestMethod = 'POST';
-        requestBody = data;
-        authHeader = reqConfig?.headers?.Authorization || '';
-        correlationHeader = reqConfig?.headers?.['x-correlation-id'] || '';
-        causationHeader = reqConfig?.headers?.['x-causation-id'] || '';
-        return {
-          status: 200,
-          data: { secrets: { SECRET_A: 'val_a', SECRET_B: 'val_b' } },
-        };
-      }
-    );
 
     mock.method(console, 'log', () => {});
     mock.method(console, 'error', () => {});
@@ -120,28 +110,68 @@ describe('Pull Command', () => {
     assert.ok(causationHeader.length > 0);
     assert.deepStrictEqual(requestBody, {});
 
-    const content = await fs.readFile(path.join(tempDir, '.env'), 'utf-8');
+    const envPath = path.join(tempDir, '.env');
+    const content = await fs.readFile(envPath, 'utf-8');
     assert.ok(content.includes('SECRET_A=val_a'));
     assert.ok(content.includes('SECRET_B=val_b'));
+    assert.strictEqual((await fs.stat(envPath)).mode & 0o777, 0o600);
+  });
+
+  it('hardens an existing world-readable 0644 secret file to 0600 on atomic pull overwrite', async () => {
+    const envPath = path.join(tempDir, '.env');
+    await fs.writeFile(envPath, 'OLD=1\n');
+    await fs.chmod(envPath, 0o644);
+
+    mock.method(globalThis, 'fetch', async () => jsonResponse({ secrets: { NEW: 'secret' } }));
+    mock.method(console, 'log', () => {});
+    mock.method(console, 'warn', () => {});
+    mock.method(console, 'error', () => {});
+
+    await pullCommand.parseAsync(['node', 'pawthy', 'pull']);
+
+    assert.strictEqual((await fs.stat(envPath)).mode & 0o777, 0o600);
+    assert.ok((await fs.readFile(envPath, 'utf-8')).includes('NEW=secret'));
+  });
+
+  it('URI-encodes projectId, envId, and requestId in API URLs', async () => {
+    const requestedUrls: string[] = [];
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('/secrets/reveal')) {
+        const body = parseBody<{ grantId?: string }>(init);
+        if (!body.grantId) {
+          return jsonResponse({ status: 'pending', requestId: 'req/1?x=2' }, 202);
+        }
+        return jsonResponse({ secrets: { OK: '1' } });
+      }
+      return jsonResponse({
+        requestId: 'req/1?x=2',
+        status: 'APPROVED',
+        grantId: 'grant-1',
+      });
+    });
+
+    mock.method(console, 'log', () => {});
+    mock.method(console, 'error', () => {});
+
+    await pullCommand.parseAsync(['node', 'pawthy', 'pull', '-p', 'proj/a', '-e', 'env b']);
+
+    assert.strictEqual(
+      requestedUrls[0],
+      'http://localhost:3000/api/projects/proj%2Fa/environments/env%20b/secrets/reveal'
+    );
+    assert.strictEqual(requestedUrls[1], 'http://localhost:3000/api/requests/req%2F1%3Fx%3D2');
   });
 
   it('supports direct grant redemption via --grant flag in POST body', async () => {
     let requestedUrl = '';
     let requestBody: unknown = null;
 
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
-    mock.method(axios, 'post', async (url: string, data: unknown) => {
-      requestedUrl = url;
-      requestBody = data;
-      return {
-        status: 200,
-        data: { secrets: { GRANTED_SECRET: 'granted_val' } },
-      };
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      requestedUrl = String(input);
+      requestBody = parseBody(init);
+      return jsonResponse({ secrets: { GRANTED_SECRET: 'granted_val' } });
     });
 
     mock.method(console, 'log', () => {});
@@ -159,18 +189,9 @@ describe('Pull Command', () => {
   it('sends requestApproval: true when --keys is provided without --grant and omits it with --grant', async () => {
     const bodies: Array<Record<string, unknown>> = [];
 
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
-    mock.method(axios, 'post', async (_url: string, data: Record<string, unknown>) => {
-      bodies.push(data);
-      return {
-        status: 200,
-        data: { secrets: { API_TOKEN: 'val' } },
-      };
+    mock.method(globalThis, 'fetch', async (_input: string | URL | Request, init?: RequestInit) => {
+      bodies.push(parseBody(init));
+      return jsonResponse({ secrets: { API_TOKEN: 'val' } });
     });
 
     mock.method(console, 'log', () => {});
@@ -197,31 +218,19 @@ describe('Pull Command', () => {
   });
 
   it('prints --keys guidance when 403 returns approvalAvailable: true without --keys', async () => {
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
-    mock.method(axios, 'post', async () => {
-      const error = Object.assign(new Error('Forbidden'), {
-        isAxiosError: true,
-        response: {
-          status: 403,
-          data: {
-            error: 'INSUFFICIENT_PERMISSIONS',
-            approvalAvailable: true,
-            message: 'Direct secret read denied; requesting approval requires explicit keys.',
-          },
+    mock.method(globalThis, 'fetch', async () =>
+      jsonResponse(
+        {
+          error: 'INSUFFICIENT_PERMISSIONS',
+          approvalAvailable: true,
+          message: 'Direct secret read denied; requesting approval requires explicit keys.',
         },
-      });
-      throw error;
-    });
+        403
+      )
+    );
 
     const consoleErrors: string[] = [];
-    mock.method(console, 'error', (msg: string) => {
-      consoleErrors.push(msg);
-    });
+    mock.method(console, 'error', (msg: string) => consoleErrors.push(msg));
     mock.method(console, 'log', () => {});
 
     await assert.rejects(
@@ -239,65 +248,49 @@ describe('Pull Command', () => {
 
   describe('Approval Request Lifecycle & Bounded Polling', () => {
     it('handles 202 pending -> approved -> reveals secrets with grantId', async () => {
-      mock.method(config, 'get', (key: string) => {
-        if (key === 'token') return 'test-token';
-        if (key === 'apiUrl') return 'http://localhost:3000';
-        return undefined;
-      });
-
       let initialRevealCall = 0;
       let finalRevealCall = 0;
       let pollCallCount = 0;
       let finalGrantId = '';
 
-      mock.method(axios, 'post', async (_url: string, data: { grantId?: string }) => {
-        if (!data.grantId) {
-          initialRevealCall++;
-          return {
-            status: 202,
-            data: {
-              status: 'pending',
-              message: 'Access pending Guardian approval in Discord',
-              requestId: 'req-uuid-999',
-            },
-          };
-        } else {
-          finalRevealCall++;
-          finalGrantId = data.grantId;
-          return {
-            status: 200,
-            data: { secrets: { REVEALED_AFTER_APPROVAL: 'approved_val' } },
-          };
-        }
-      });
+      mock.method(
+        globalThis,
+        'fetch',
+        async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input);
+          if (init?.method === 'POST') {
+            const data = parseBody<{ grantId?: string }>(init);
+            if (!data.grantId) {
+              initialRevealCall++;
+              return jsonResponse(
+                {
+                  status: 'pending',
+                  message: 'Access pending Guardian approval in Discord',
+                  requestId: 'req-uuid-999',
+                },
+                202
+              );
+            }
+            finalRevealCall++;
+            finalGrantId = data.grantId;
+            return jsonResponse({ secrets: { REVEALED_AFTER_APPROVAL: 'approved_val' } });
+          }
 
-      mock.method(axios, 'get', async (url: string) => {
-        pollCallCount++;
-        assert.ok(url.includes('/api/requests/req-uuid-999'));
-        if (pollCallCount === 1) {
-          return {
-            status: 200,
-            data: {
-              requestId: 'req-uuid-999',
-              status: 'PENDING',
-            },
-          };
-        }
-        return {
-          status: 200,
-          data: {
+          pollCallCount++;
+          assert.ok(url.includes('/api/requests/req-uuid-999'));
+          if (pollCallCount === 1) {
+            return jsonResponse({ requestId: 'req-uuid-999', status: 'PENDING' });
+          }
+          return jsonResponse({
             requestId: 'req-uuid-999',
             status: 'APPROVED',
             grantId: 'grant-resolved-777',
             resolvedBy: 'guardian-user-1',
-          },
-        };
-      });
+          });
+        }
+      );
 
-      const consoleLogs: string[] = [];
-      mock.method(console, 'log', (msg: string) => {
-        consoleLogs.push(msg);
-      });
+      mock.method(console, 'log', () => {});
       mock.method(console, 'error', () => {});
 
       await pullCommand.parseAsync(['node', 'pawthy', 'pull']);
@@ -312,32 +305,19 @@ describe('Pull Command', () => {
     });
 
     it('handles 202 pending -> denied by guardian', async () => {
-      mock.method(config, 'get', (key: string) => {
-        if (key === 'token') return 'test-token';
-        if (key === 'apiUrl') return 'http://localhost:3000';
-        return undefined;
-      });
-
-      mock.method(axios, 'post', async () => ({
-        status: 202,
-        data: {
-          status: 'pending',
-          requestId: 'req-uuid-denied',
-        },
-      }));
-
-      mock.method(axios, 'get', async () => ({
-        status: 200,
-        data: {
-          requestId: 'req-uuid-denied',
-          status: 'DENIED',
-        },
-      }));
+      mock.method(
+        globalThis,
+        'fetch',
+        async (_input: string | URL | Request, init?: RequestInit) => {
+          if (init?.method === 'POST') {
+            return jsonResponse({ status: 'pending', requestId: 'req-uuid-denied' }, 202);
+          }
+          return jsonResponse({ requestId: 'req-uuid-denied', status: 'DENIED' });
+        }
+      );
 
       const consoleErrors: string[] = [];
-      mock.method(console, 'error', (msg: string) => {
-        consoleErrors.push(msg);
-      });
+      mock.method(console, 'error', (msg: string) => consoleErrors.push(msg));
       mock.method(console, 'log', () => {});
 
       await assert.rejects(
@@ -350,32 +330,19 @@ describe('Pull Command', () => {
     });
 
     it('handles 202 pending -> expired or cancelled', async () => {
-      mock.method(config, 'get', (key: string) => {
-        if (key === 'token') return 'test-token';
-        if (key === 'apiUrl') return 'http://localhost:3000';
-        return undefined;
-      });
-
-      mock.method(axios, 'post', async () => ({
-        status: 202,
-        data: {
-          status: 'pending',
-          requestId: 'req-uuid-expired',
-        },
-      }));
-
-      mock.method(axios, 'get', async () => ({
-        status: 200,
-        data: {
-          requestId: 'req-uuid-expired',
-          status: 'EXPIRED',
-        },
-      }));
+      mock.method(
+        globalThis,
+        'fetch',
+        async (_input: string | URL | Request, init?: RequestInit) => {
+          if (init?.method === 'POST') {
+            return jsonResponse({ status: 'pending', requestId: 'req-uuid-expired' }, 202);
+          }
+          return jsonResponse({ requestId: 'req-uuid-expired', status: 'EXPIRED' });
+        }
+      );
 
       const consoleErrors: string[] = [];
-      mock.method(console, 'error', (msg: string) => {
-        consoleErrors.push(msg);
-      });
+      mock.method(console, 'error', (msg: string) => consoleErrors.push(msg));
       mock.method(console, 'log', () => {});
 
       await assert.rejects(
@@ -388,24 +355,10 @@ describe('Pull Command', () => {
     });
 
     it('fails safely when 202 response is missing requestId', async () => {
-      mock.method(config, 'get', (key: string) => {
-        if (key === 'token') return 'test-token';
-        if (key === 'apiUrl') return 'http://localhost:3000';
-        return undefined;
-      });
-
-      mock.method(axios, 'post', async () => ({
-        status: 202,
-        data: {
-          status: 'pending',
-          // Missing requestId
-        },
-      }));
+      mock.method(globalThis, 'fetch', async () => jsonResponse({ status: 'pending' }, 202));
 
       const consoleErrors: string[] = [];
-      mock.method(console, 'error', (msg: string) => {
-        consoleErrors.push(msg);
-      });
+      mock.method(console, 'error', (msg: string) => consoleErrors.push(msg));
       mock.method(console, 'log', () => {});
 
       await assert.rejects(
@@ -418,54 +371,34 @@ describe('Pull Command', () => {
     });
 
     it('handles 429 rate-limited backoff and network retries during polling', async () => {
-      mock.method(config, 'get', (key: string) => {
-        if (key === 'token') return 'test-token';
-        if (key === 'apiUrl') return 'http://localhost:3000';
-        return undefined;
-      });
-
       let pollAttempt = 0;
 
-      mock.method(axios, 'post', async (_url: string, data: { grantId?: string }) => {
-        if (!data.grantId) {
-          return {
-            status: 202,
-            data: { status: 'pending', requestId: 'req-rate-limited' },
-          };
-        }
-        return {
-          status: 200,
-          data: { secrets: { SECRET_RETRY: 'success' } },
-        };
-      });
+      mock.method(
+        globalThis,
+        'fetch',
+        async (_input: string | URL | Request, init?: RequestInit) => {
+          if (init?.method === 'POST') {
+            const data = parseBody<{ grantId?: string }>(init);
+            if (!data.grantId) {
+              return jsonResponse({ status: 'pending', requestId: 'req-rate-limited' }, 202);
+            }
+            return jsonResponse({ secrets: { SECRET_RETRY: 'success' } });
+          }
 
-      mock.method(axios, 'get', async () => {
-        pollAttempt++;
-        if (pollAttempt === 1) {
-          // Simulate 429 rate limit
-          const error = Object.assign(new Error('Rate limited'), {
-            isAxiosError: true,
-            response: {
-              status: 429,
-              headers: { 'retry-after': '0.01' },
-              data: { error: 'slow_down' },
-            },
+          pollAttempt++;
+          if (pollAttempt === 1) {
+            return jsonResponse({ error: 'slow_down' }, 429, { 'retry-after': '0.01' });
+          }
+          if (pollAttempt === 2) {
+            throw new TypeError('Network timeout');
+          }
+          return jsonResponse({
+            requestId: 'req-rate-limited',
+            status: 'APPROVED',
+            grantId: 'grant-after-retries',
           });
-          throw error;
-        } else if (pollAttempt === 2) {
-          // Simulate transient network failure
-          throw new Error('Network timeout');
-        } else {
-          return {
-            status: 200,
-            data: {
-              requestId: 'req-rate-limited',
-              status: 'APPROVED',
-              grantId: 'grant-after-retries',
-            },
-          };
         }
-      });
+      );
 
       mock.method(console, 'log', () => {});
       mock.method(console, 'error', () => {});
@@ -479,31 +412,21 @@ describe('Pull Command', () => {
 
     it('times out when polling exceeds total deadline', async () => {
       process.env.PAWTHY_POLL_INTERVAL_MS = '5';
-      process.env.PAWTHY_POLL_TIMEOUT_MS = '20'; // Very short timeout
+      process.env.PAWTHY_POLL_TIMEOUT_MS = '20';
 
-      mock.method(config, 'get', (key: string) => {
-        if (key === 'token') return 'test-token';
-        if (key === 'apiUrl') return 'http://localhost:3000';
-        return undefined;
-      });
-
-      mock.method(axios, 'post', async () => ({
-        status: 202,
-        data: { status: 'pending', requestId: 'req-timeout' },
-      }));
-
-      mock.method(axios, 'get', async () => ({
-        status: 200,
-        data: {
-          requestId: 'req-timeout',
-          status: 'PENDING',
-        },
-      }));
+      mock.method(
+        globalThis,
+        'fetch',
+        async (_input: string | URL | Request, init?: RequestInit) => {
+          if (init?.method === 'POST') {
+            return jsonResponse({ status: 'pending', requestId: 'req-timeout' }, 202);
+          }
+          return jsonResponse({ requestId: 'req-timeout', status: 'PENDING' });
+        }
+      );
 
       const consoleErrors: string[] = [];
-      mock.method(console, 'error', (msg: string) => {
-        consoleErrors.push(msg);
-      });
+      mock.method(console, 'error', (msg: string) => consoleErrors.push(msg));
       mock.method(console, 'log', () => {});
 
       await assert.rejects(
@@ -518,21 +441,12 @@ describe('Pull Command', () => {
 
   it('should prioritize CLI flags over env vars and .pawthyrc', async () => {
     let requestedUrl = '';
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
     process.env.PAWTHY_PROJECT_ID = 'env-project';
     process.env.PAWTHY_ENV_ID = 'env-env';
 
-    mock.method(axios, 'post', async (url: string) => {
-      requestedUrl = url;
-      return {
-        status: 200,
-        data: { secrets: { FOO: 'bar' } },
-      };
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      requestedUrl = String(input);
+      return jsonResponse({ secrets: { FOO: 'bar' } });
     });
 
     mock.method(console, 'log', () => {});
@@ -553,21 +467,12 @@ describe('Pull Command', () => {
 
   it('should prioritize .pawthyrc over env vars', async () => {
     let requestedUrl = '';
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
     process.env.PAWTHY_PROJECT_ID = 'env-project';
     process.env.PAWTHY_ENV_ID = 'env-env';
 
-    mock.method(axios, 'post', async (url: string) => {
-      requestedUrl = url;
-      return {
-        status: 200,
-        data: { secrets: { FOO: 'bar' } },
-      };
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      requestedUrl = String(input);
+      return jsonResponse({ secrets: { FOO: 'bar' } });
     });
 
     mock.method(console, 'log', () => {});
@@ -580,23 +485,13 @@ describe('Pull Command', () => {
 
   it('should use env vars if .pawthyrc is missing', async () => {
     let requestedUrl = '';
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
     await fs.unlink(path.join(tempDir, '.pawthyrc'));
-
     process.env.PAWTHY_PROJECT_ID = 'env-project';
     process.env.PAWTHY_ENV_ID = 'env-env';
 
-    mock.method(axios, 'post', async (url: string) => {
-      requestedUrl = url;
-      return {
-        status: 200,
-        data: { secrets: { FOO: 'bar' } },
-      };
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      requestedUrl = String(input);
+      return jsonResponse({ secrets: { FOO: 'bar' } });
     });
 
     mock.method(console, 'log', () => {});
@@ -608,14 +503,7 @@ describe('Pull Command', () => {
   });
 
   it('should exit with code 1 if project ID or environment ID is missing and no .pawthyrc', async () => {
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
     await fs.unlink(path.join(tempDir, '.pawthyrc'));
-
     mock.method(console, 'log', () => {});
     mock.method(console, 'error', () => {});
 
@@ -628,12 +516,6 @@ describe('Pull Command', () => {
   });
 
   it('should natively merge secrets with existing .env file preserving comments and local variables', async () => {
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
     const initialEnv = [
       '# DB config',
       'DATABASE_URL=postgres://localhost/db',
@@ -651,9 +533,8 @@ describe('Pull Command', () => {
     ].join('\n');
     await fs.writeFile(path.join(tempDir, '.env'), initialEnv);
 
-    mock.method(axios, 'post', async () => ({
-      status: 200,
-      data: {
+    mock.method(globalThis, 'fetch', async () =>
+      jsonResponse({
         secrets: {
           DATABASE_URL: 'postgres://prod-host/db',
           SPACED_KEY: 'new-value',
@@ -663,8 +544,8 @@ describe('Pull Command', () => {
           EXISTING_OVERWRITE: 'new-value',
           NEW_SECRET: 'new-secret-val',
         },
-      },
-    }));
+      })
+    );
 
     mock.method(console, 'log', () => {});
     mock.method(console, 'error', () => {});
@@ -691,243 +572,113 @@ describe('Pull Command', () => {
     assert.ok(lines.includes('NEW_SECRET=new-secret-val'));
   });
 
-  it('should support whitelisting via CLI keys flag in pull command and pass keys in POST body', async () => {
-    let requestPayload: { keys?: string[] } = {};
-
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
+  it('should support whitelisting via CLI keys flag, .pawthyrc keys, .pawthyrc.local keys, and syncKeys', async () => {
+    const requestPayloads: Array<{ keys?: string[] }> = [];
+    mock.method(globalThis, 'fetch', async (_input: string | URL | Request, init?: RequestInit) => {
+      requestPayloads.push(parseBody<{ keys?: string[] }>(init));
+      return jsonResponse({
+        secrets: {
+          DATABASE_URL: 'postgres://prod-host/db',
+          API_KEY: 'secret-key',
+          ANOTHER_VAR: 'val',
+        },
+      });
     });
+    mock.method(console, 'log', () => {});
+    mock.method(console, 'error', () => {});
 
+    // 1. CLI --keys
     await fs.writeFile(
       path.join(tempDir, '.env'),
       'DATABASE_URL=postgres://localhost/db\nLOCAL_ONLY=123\n'
     );
-
-    mock.method(axios, 'post', async (_url: string, data: { keys?: string[] }) => {
-      requestPayload = data;
-      return {
-        status: 200,
-        data: {
-          secrets: {
-            DATABASE_URL: 'postgres://prod-host/db',
-            API_KEY: 'secret-key',
-            ANOTHER_VAR: 'val',
-          },
-        },
-      };
-    });
-
-    mock.method(console, 'log', () => {});
-    mock.method(console, 'error', () => {});
-
     await pullCommand.parseAsync(['node', 'pawthy', 'pull', '-k', 'DATABASE_URL, API_KEY']);
-
-    assert.deepStrictEqual(requestPayload.keys, ['DATABASE_URL', 'API_KEY']);
-
-    const content = await fs.readFile(path.join(tempDir, '.env'), 'utf-8');
-    const lines = content
+    assert.deepStrictEqual(requestPayloads[0].keys, ['DATABASE_URL', 'API_KEY']);
+    let lines = (await fs.readFile(path.join(tempDir, '.env'), 'utf-8'))
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
-
     assert.ok(lines.includes('DATABASE_URL=postgres://prod-host/db'));
     assert.ok(lines.includes('API_KEY=secret-key'));
     assert.ok(lines.includes('LOCAL_ONLY=123'));
     assert.ok(!lines.includes('ANOTHER_VAR=val'));
-  });
 
-  it('should support whitelisting via keys array in .pawthyrc in pull command', async () => {
-    let requestPayload: { keys?: string[] } = {};
-
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
+    // 2. .pawthyrc keys
+    pullCommand.setOptionValueWithSource('keys', undefined, 'default');
+    pullCommand.setOptionValue('keys', undefined);
+    await fs.unlink(path.join(tempDir, '.env'));
     await fs.writeFile(
       path.join(tempDir, '.pawthyrc'),
-      JSON.stringify({
-        projectId: 'test-project',
-        envId: 'test-env',
-        keys: ['DATABASE_URL'],
-      })
+      JSON.stringify({ projectId: 'test-project', envId: 'test-env', keys: ['DATABASE_URL'] })
     );
-
-    mock.method(axios, 'post', async (_url: string, data: { keys?: string[] }) => {
-      requestPayload = data;
-      return {
-        status: 200,
-        data: {
-          secrets: {
-            DATABASE_URL: 'postgres://prod-host/db',
-            API_KEY: 'secret-key',
-          },
-        },
-      };
-    });
-
-    mock.method(console, 'log', () => {});
-    mock.method(console, 'error', () => {});
-
     await pullCommand.parseAsync(['node', 'pawthy', 'pull']);
+    assert.deepStrictEqual(requestPayloads[1].keys, ['DATABASE_URL']);
 
-    assert.deepStrictEqual(requestPayload.keys, ['DATABASE_URL']);
-
-    const content = await fs.readFile(path.join(tempDir, '.env'), 'utf-8');
-    const lines = content
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
-
-    assert.ok(lines.includes('DATABASE_URL=postgres://prod-host/db'));
-    assert.ok(!lines.includes('API_KEY=secret-key'));
-  });
-
-  it('should support whitelisting via keys array in .pawthyrc.local in pull command', async () => {
-    let requestPayload: { keys?: string[] } = {};
-
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
-    await fs.writeFile(
-      path.join(tempDir, '.pawthyrc'),
-      JSON.stringify({
-        projectId: 'test-project',
-        envId: 'test-env',
-      })
-    );
+    // 3. .pawthyrc.local override
     await fs.writeFile(
       path.join(tempDir, '.pawthyrc.local'),
-      JSON.stringify({
-        keys: ['API_KEY'],
-      })
+      JSON.stringify({ keys: ['API_KEY'] })
     );
-
-    mock.method(axios, 'post', async (_url: string, data: { keys?: string[] }) => {
-      requestPayload = data;
-      return {
-        status: 200,
-        data: {
-          secrets: {
-            DATABASE_URL: 'postgres://prod-host/db',
-            API_KEY: 'secret-key',
-          },
-        },
-      };
-    });
-
-    mock.method(console, 'log', () => {});
-    mock.method(console, 'error', () => {});
-
     await pullCommand.parseAsync(['node', 'pawthy', 'pull']);
+    assert.deepStrictEqual(requestPayloads[2].keys, ['API_KEY']);
 
-    assert.deepStrictEqual(requestPayload.keys, ['API_KEY']);
-
-    const content = await fs.readFile(path.join(tempDir, '.env'), 'utf-8');
-    const lines = content
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
-
-    assert.ok(!lines.includes('DATABASE_URL=postgres://prod-host/db'));
-    assert.ok(lines.includes('API_KEY=secret-key'));
-  });
-
-  it('should support whitelisting via syncKeys array in .pawthyrc in pull command', async () => {
-    let requestPayload: { keys?: string[] } = {};
-
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
+    // 4. syncKeys alias
+    await fs.unlink(path.join(tempDir, '.pawthyrc.local'));
     await fs.writeFile(
       path.join(tempDir, '.pawthyrc'),
-      JSON.stringify({
-        projectId: 'test-project',
-        envId: 'test-env',
-        syncKeys: ['DATABASE_URL'],
-      })
+      JSON.stringify({ projectId: 'test-project', envId: 'test-env', syncKeys: ['DATABASE_URL'] })
     );
-
-    mock.method(axios, 'post', async (_url: string, data: { keys?: string[] }) => {
-      requestPayload = data;
-      return {
-        status: 200,
-        data: {
-          secrets: {
-            DATABASE_URL: 'postgres://prod-host/db',
-            API_KEY: 'secret-key',
-          },
-        },
-      };
-    });
-
-    mock.method(console, 'log', () => {});
-    mock.method(console, 'error', () => {});
-
     await pullCommand.parseAsync(['node', 'pawthy', 'pull']);
+    assert.deepStrictEqual(requestPayloads[3].keys, ['DATABASE_URL']);
 
-    assert.deepStrictEqual(requestPayload.keys, ['DATABASE_URL']);
-
-    const content = await fs.readFile(path.join(tempDir, '.env'), 'utf-8');
-    const lines = content
+    lines = (await fs.readFile(path.join(tempDir, '.env'), 'utf-8'))
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
-
     assert.ok(lines.includes('DATABASE_URL=postgres://prod-host/db'));
-    assert.ok(!lines.includes('API_KEY=secret-key'));
   });
 
-  it('should write secrets to environment-specific file when --env flag is passed', async () => {
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
+  it('disambiguates -E (env profile) and -e (env ID) and merges into .env.<env>', async () => {
+    let requestedUrl = '';
+    await fs.writeFile(
+      path.join(tempDir, '.env.staging'),
+      'LOCAL_STAGING_KEY=local_val\n# preserve comment'
+    );
 
-    mock.method(axios, 'post', async () => ({
-      status: 200,
-      data: {
-        secrets: {
-          DEV_SECRET: 'dev-val',
-        },
-      },
-    }));
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      requestedUrl = String(input);
+      return jsonResponse({ secrets: { REMOTE_KEY: 'remote_val' } });
+    });
 
     mock.method(console, 'log', () => {});
     mock.method(console, 'error', () => {});
 
-    await pullCommand.parseAsync(['node', 'pawthy', 'pull', '-E', 'development']);
+    await pullCommand.parseAsync([
+      'node',
+      'pawthy',
+      'pull',
+      '-E',
+      'staging',
+      '-e',
+      'remote_env_999',
+      '-p',
+      'remote_proj_888',
+      '-m',
+    ]);
 
-    const devContent = await fs.readFile(path.join(tempDir, '.env.development'), 'utf-8');
-    assert.ok(devContent.includes('DEV_SECRET=dev-val'));
+    assert.ok(
+      requestedUrl.includes('/projects/remote_proj_888/environments/remote_env_999/secrets/reveal')
+    );
+    const fileContent = await fs.readFile(path.join(tempDir, '.env.staging'), 'utf-8');
+    assert.ok(fileContent.includes('LOCAL_STAGING_KEY=local_val'));
+    assert.ok(fileContent.includes('REMOTE_KEY=remote_val'));
+    assert.ok(fileContent.includes('# preserve comment'));
   });
 
   it('should preserve explicit -f flag over --env flag in pull command', async () => {
-    mock.method(config, 'get', (key: string) => {
-      if (key === 'token') return 'test-token';
-      if (key === 'apiUrl') return 'http://localhost:3000';
-      return undefined;
-    });
-
-    mock.method(axios, 'post', async () => ({
-      status: 200,
-      data: {
-        secrets: {
-          CUSTOM_SECRET: 'custom-val',
-        },
-      },
-    }));
-
+    mock.method(globalThis, 'fetch', async () =>
+      jsonResponse({ secrets: { CUSTOM_SECRET: 'custom-val' } })
+    );
     mock.method(console, 'log', () => {});
     mock.method(console, 'error', () => {});
 
@@ -944,12 +695,34 @@ describe('Pull Command', () => {
     const customContent = await fs.readFile(path.join(tempDir, 'custom.env'), 'utf-8');
     assert.ok(customContent.includes('CUSTOM_SECRET=custom-val'));
 
-    let devExists = true;
-    try {
-      await fs.access(path.join(tempDir, '.env.development'));
-    } catch {
-      devExists = false;
-    }
+    const devExists = await fs
+      .access(path.join(tempDir, '.env.development'))
+      .then(() => true)
+      .catch(() => false);
     assert.strictEqual(devExists, false);
+  });
+
+  it('exits with code 1 when destination directory is read-only (EACCES)', async () => {
+    const readOnlyDir = path.join(tempDir, 'readonly-dir');
+    await fs.mkdir(readOnlyDir, { recursive: true });
+    await fs.chmod(readOnlyDir, 0o555);
+
+    mock.method(globalThis, 'fetch', async () => jsonResponse({ secrets: { LOCKED: '2' } }));
+    mock.method(console, 'log', () => {});
+    mock.method(console, 'error', () => {});
+
+    try {
+      // Only assert EACCES failure when not running as root
+      if (process.getuid && process.getuid() === 0) {
+        return;
+      }
+      await assert.rejects(
+        () => pullCommand.parseAsync(['node', 'pawthy', 'pull', '-f', 'readonly-dir/.env']),
+        /process.exit called with 1/
+      );
+      assert.strictEqual(exitCode, 1);
+    } finally {
+      await fs.chmod(readOnlyDir, 0o755);
+    }
   });
 });

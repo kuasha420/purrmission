@@ -93,8 +93,18 @@ export function deserializeSecrets(
 ): Record<string, string> {
   if (format === 'env') {
     const parsed = dotenv.parse(content);
+    const quoteByKey = new Map<string, '"' | "'" | null>();
+    for (const block of parseEnv(content)) {
+      if (block.type === 'key-value' && block.key) {
+        quoteByKey.set(block.key, block.quote ?? null);
+      }
+    }
+    // Only unescape \" for values that were actually double-quoted so single-quoted
+    // and unquoted literals (e.g. 'foo \"bar\"') are preserved verbatim.
     for (const key of Object.keys(parsed)) {
-      parsed[key] = parsed[key].replace(/\\"/g, '"');
+      if (quoteByKey.get(key) === '"') {
+        parsed[key] = parsed[key].replace(/\\"/g, '"');
+      }
     }
     return parsed;
   }
@@ -138,6 +148,71 @@ interface EnvBlock {
   comment?: string;
 }
 
+function parseQuotedEnvValue(
+  lines: string[],
+  startLineIndex: number,
+  rest: string,
+  quoteChar: '"' | "'",
+  rawBlockLines: string[]
+): { value: string; quote: '"' | "'" | null; trailingComment: string; nextLineIndex: number } {
+  const interpretEscapes = quoteChar === '"';
+  const restValue = rest.slice(1);
+  let currentLineIndex = startLineIndex;
+  let foundEnd = false;
+  let valAcc = '';
+  let trailingComment = '';
+
+  while (currentLineIndex < lines.length) {
+    let curLine = currentLineIndex === startLineIndex ? restValue : lines[currentLineIndex];
+    if (curLine.endsWith('\r')) {
+      curLine = curLine.slice(0, -1);
+    }
+
+    let escaped = false;
+    let quoteIndex = -1;
+    for (let charIdx = 0; charIdx < curLine.length; charIdx++) {
+      const char = curLine[charIdx];
+      if (interpretEscapes && char === '\\') {
+        escaped = !escaped;
+      } else if (char === quoteChar && !escaped) {
+        quoteIndex = charIdx;
+        break;
+      } else {
+        escaped = false;
+      }
+    }
+
+    if (quoteIndex !== -1) {
+      valAcc += curLine.slice(0, quoteIndex);
+      trailingComment = curLine.slice(quoteIndex + 1);
+      foundEnd = true;
+      break;
+    }
+
+    valAcc += curLine + '\n';
+    if (currentLineIndex > startLineIndex) {
+      rawBlockLines.push(lines[currentLineIndex]);
+    }
+    currentLineIndex++;
+  }
+
+  if (foundEnd) {
+    return {
+      value: valAcc,
+      quote: quoteChar,
+      trailingComment,
+      nextLineIndex: currentLineIndex + 1,
+    };
+  }
+
+  return {
+    value: rest,
+    quote: null,
+    trailingComment: '',
+    nextLineIndex: startLineIndex + 1,
+  };
+}
+
 function parseEnv(content: string, eol: string = '\n'): EnvBlock[] {
   const lines = content.split('\n');
   const blocks: EnvBlock[] = [];
@@ -157,7 +232,7 @@ function parseEnv(content: string, eol: string = '\n'): EnvBlock[] {
       continue;
     }
 
-    const declMatch = line.match(/^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+    const declMatch = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
     if (!declMatch) {
       blocks.push({
         type: 'comment',
@@ -180,102 +255,12 @@ function parseEnv(content: string, eol: string = '\n'): EnvBlock[] {
     let trailingComment = '';
     const rawBlockLines = [line];
 
-    if (rest.startsWith('"')) {
-      quote = '"';
-      const restValue = rest.slice(1);
-      let currentLineIndex = i;
-      let foundEnd = false;
-      let valAcc = '';
-
-      while (currentLineIndex < lines.length) {
-        let curLine = currentLineIndex === i ? restValue : lines[currentLineIndex];
-        if (curLine.endsWith('\r')) {
-          curLine = curLine.slice(0, -1);
-        }
-        let escaped = false;
-        let quoteIndex = -1;
-        for (let charIdx = 0; charIdx < curLine.length; charIdx++) {
-          const char = curLine[charIdx];
-          if (char === '\\') {
-            escaped = !escaped;
-          } else if (char === '"' && !escaped) {
-            quoteIndex = charIdx;
-            break;
-          } else {
-            escaped = false;
-          }
-        }
-
-        if (quoteIndex !== -1) {
-          valAcc += curLine.slice(0, quoteIndex);
-          trailingComment = curLine.slice(quoteIndex + 1);
-          foundEnd = true;
-          break;
-        } else {
-          valAcc += curLine + '\n';
-          if (currentLineIndex > i) {
-            rawBlockLines.push(lines[currentLineIndex]);
-          }
-          currentLineIndex++;
-        }
-      }
-
-      if (foundEnd) {
-        value = valAcc;
-        i = currentLineIndex + 1;
-      } else {
-        quote = null;
-        value = rest;
-        i++;
-      }
-    } else if (rest.startsWith("'")) {
-      quote = "'";
-      const restValue = rest.slice(1);
-      let currentLineIndex = i;
-      let foundEnd = false;
-      let valAcc = '';
-
-      while (currentLineIndex < lines.length) {
-        let curLine = currentLineIndex === i ? restValue : lines[currentLineIndex];
-        if (curLine.endsWith('\r')) {
-          curLine = curLine.slice(0, -1);
-        }
-        let escaped = false;
-        let quoteIndex = -1;
-        for (let charIdx = 0; charIdx < curLine.length; charIdx++) {
-          const char = curLine[charIdx];
-          if (char === '\\') {
-            escaped = !escaped;
-          } else if (char === "'" && !escaped) {
-            quoteIndex = charIdx;
-            break;
-          } else {
-            escaped = false;
-          }
-        }
-
-        if (quoteIndex !== -1) {
-          valAcc += curLine.slice(0, quoteIndex);
-          trailingComment = curLine.slice(quoteIndex + 1);
-          foundEnd = true;
-          break;
-        } else {
-          valAcc += curLine + '\n';
-          if (currentLineIndex > i) {
-            rawBlockLines.push(lines[currentLineIndex]);
-          }
-          currentLineIndex++;
-        }
-      }
-
-      if (foundEnd) {
-        value = valAcc;
-        i = currentLineIndex + 1;
-      } else {
-        quote = null;
-        value = rest;
-        i++;
-      }
+    if (rest.startsWith('"') || rest.startsWith("'")) {
+      const parsedQuote = parseQuotedEnvValue(lines, i, rest, rest[0] as '"' | "'", rawBlockLines);
+      value = parsedQuote.value;
+      quote = parsedQuote.quote;
+      trailingComment = parsedQuote.trailingComment;
+      i = parsedQuote.nextLineIndex;
     } else {
       const commentMatch = rest.match(/(\s+#.*)$/);
       if (commentMatch) {

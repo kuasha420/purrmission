@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { getCandidateEnvFiles, loadCascadingEnv } from './loader.js';
+import { getCandidateEnvFiles, loadCascadingEnv, loadCascadingEnvWithMetadata } from './loader.js';
 
 describe('Modular Environment Loader', () => {
   let tempDir: string;
@@ -48,21 +48,21 @@ describe('Modular Environment Loader', () => {
       ]);
     });
 
-    it('trims environment name when resolving candidate paths', () => {
-      const candidates = getCandidateEnvFiles(tempDir, ' production ');
+    it('trims environment name and supports profiles with dots, hyphens, and underscores', () => {
+      const candidates = getCandidateEnvFiles(tempDir, ' v1.2-alpha_build.99 ');
       assert.deepStrictEqual(candidates, [
         path.join(tempDir, '.env'),
-        path.join(tempDir, '.env.production'),
+        path.join(tempDir, '.env.v1.2-alpha_build.99'),
         path.join(tempDir, '.env.local'),
-        path.join(tempDir, '.env.production.local'),
+        path.join(tempDir, '.env.v1.2-alpha_build.99.local'),
       ]);
     });
   });
 
   describe('loadCascadingEnv', () => {
     it('returns empty object when no candidate env files exist', () => {
-      const result = loadCascadingEnv({ rootDir: tempDir, environment: 'development' });
-      assert.deepStrictEqual(result, {});
+      const result = loadCascadingEnvWithMetadata({ rootDir: tempDir, environment: 'development' });
+      assert.deepStrictEqual(result, { secrets: {}, loadedFiles: [] });
     });
 
     it('loads standard cascading env files (.env < .env.local) when environment is omitted', async () => {
@@ -80,7 +80,7 @@ describe('Modular Environment Loader', () => {
       });
     });
 
-    it('strictly respects priority cascade (.env < .env.{env} < .env.local < .env.{env}.local)', async () => {
+    it('strictly respects priority cascade (.env < .env.{env} < .env.local < .env.{env}.local) and reports loadedFiles', async () => {
       await fs.writeFile(path.join(tempDir, '.env'), 'VAR1=env\nVAR2=env\nVAR3=env\nVAR4=env');
       await fs.writeFile(
         path.join(tempDir, '.env.staging'),
@@ -89,37 +89,61 @@ describe('Modular Environment Loader', () => {
       await fs.writeFile(path.join(tempDir, '.env.local'), 'VAR3=local\nVAR4=local');
       await fs.writeFile(path.join(tempDir, '.env.staging.local'), 'VAR4=staging.local');
 
-      const result = loadCascadingEnv({ rootDir: tempDir, environment: 'staging' });
-      assert.deepStrictEqual(result, {
+      const result = loadCascadingEnvWithMetadata({ rootDir: tempDir, environment: 'staging' });
+      assert.deepStrictEqual(result.secrets, {
         VAR1: 'env',
         VAR2: 'staging',
         VAR3: 'local',
         VAR4: 'staging.local',
       });
+      assert.deepStrictEqual(result.loadedFiles, [
+        path.join(tempDir, '.env'),
+        path.join(tempDir, '.env.staging'),
+        path.join(tempDir, '.env.local'),
+        path.join(tempDir, '.env.staging.local'),
+      ]);
     });
 
-    it('gracefully skips missing files in the cascade', async () => {
-      // Only .env and .env.development.local exist
+    it('gracefully skips missing intermediate files in the cascade', async () => {
       await fs.writeFile(path.join(tempDir, '.env'), 'FOO=base\nBAR=base');
       await fs.writeFile(path.join(tempDir, '.env.development.local'), 'FOO=dev_local');
 
-      const result = loadCascadingEnv({ rootDir: tempDir, environment: 'development' });
-      assert.deepStrictEqual(result, {
+      const result = loadCascadingEnvWithMetadata({ rootDir: tempDir, environment: 'development' });
+      assert.deepStrictEqual(result.secrets, {
         FOO: 'dev_local',
         BAR: 'base',
       });
+      assert.deepStrictEqual(result.loadedFiles, [
+        path.join(tempDir, '.env'),
+        path.join(tempDir, '.env.development.local'),
+      ]);
     });
 
-    it('correctly handles complex syntax edge cases (comments, quotes, multiline, equals)', async () => {
+    it('works in directories containing spaces and special symbols', async () => {
+      const spaceSubDir = path.join(tempDir, 'dir with spaces & # symbols');
+      await fs.mkdir(spaceSubDir, { recursive: true });
+      await fs.writeFile(path.join(spaceSubDir, '.env'), 'PATH_TEST=base');
+      await fs.writeFile(path.join(spaceSubDir, '.env.production'), 'PATH_TEST=prod');
+
+      const loaded = loadCascadingEnv({ rootDir: spaceSubDir, environment: 'production' });
+      assert.strictEqual(loaded.PATH_TEST, 'prod');
+    });
+
+    it('correctly handles complex syntax edge cases (comments, quotes, multiline, equals, export, whitespace)', async () => {
       const content = [
         '# This is a comment',
-        'PLAIN_KEY=plain_value',
-        "SINGLE_QUOTED='single quoted'",
+        '  # Indented comment',
+        'PLAIN_KEY=plain_value   ',
+        "SINGLE_QUOTED='single quoted   '",
         'DOUBLE_QUOTED="double quoted with # comment char"',
         'MULTILINE="line 1',
         'line 2"',
-        'EQUALS_IN_VAL=foo=bar=baz',
+        'EQUALS_IN_VAL=https://example.com/api?a=1&b=2',
         'EMPTY_VAL=',
+        'EMPTY_DBL=""',
+        "EMPTY_SGL=''",
+        'export EXPORTED=true',
+        '  SPACED_KEY  =  spaced_value  ',
       ].join('\n');
 
       await fs.writeFile(path.join(tempDir, '.env'), content);
@@ -127,16 +151,19 @@ describe('Modular Environment Loader', () => {
       const result = loadCascadingEnv({ rootDir: tempDir });
       assert.deepStrictEqual(result, {
         PLAIN_KEY: 'plain_value',
-        SINGLE_QUOTED: 'single quoted',
+        SINGLE_QUOTED: 'single quoted   ',
         DOUBLE_QUOTED: 'double quoted with # comment char',
         MULTILINE: 'line 1\nline 2',
-        EQUALS_IN_VAL: 'foo=bar=baz',
+        EQUALS_IN_VAL: 'https://example.com/api?a=1&b=2',
         EMPTY_VAL: '',
+        EMPTY_DBL: '',
+        EMPTY_SGL: '',
+        EXPORTED: 'true',
+        SPACED_KEY: 'spaced_value',
       });
     });
 
     it('re-throws non-ENOENT file reading errors', async () => {
-      // Create a directory named .env so readFileSync fails with EISDIR (or similar non-ENOENT)
       await fs.mkdir(path.join(tempDir, '.env'));
 
       assert.throws(() => {
