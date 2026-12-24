@@ -36,6 +36,10 @@ export interface OutboxRepository {
     lastErrorCode?: string,
     tx?: Prisma.TransactionClient
   ): Promise<void>;
+  pruneTerminalEvents(
+    options?: { now?: Date; retentionMs?: number },
+    tx?: Prisma.TransactionClient
+  ): Promise<number>;
 }
 
 /**
@@ -250,6 +254,23 @@ export class PrismaOutboxRepository implements OutboxRepository {
         lastErrorCode: lastErrorCode ?? null,
       },
     });
+  }
+
+  async pruneTerminalEvents(
+    options: { now?: Date; retentionMs?: number } = {},
+    tx?: Prisma.TransactionClient
+  ): Promise<number> {
+    const client = tx || this.prisma;
+    const now = options.now ?? new Date();
+    const retentionMs = options.retentionMs ?? 30 * 24 * 60 * 60 * 1000;
+    const cutoff = new Date(now.getTime() - retentionMs);
+    const result = await client.outboxEvent.deleteMany({
+      where: {
+        status: { in: ['PROCESSED', 'FAILED'] },
+        updatedAt: { lt: cutoff },
+      },
+    });
+    return result.count;
   }
 
   private mapPrismaToDomain(row: {

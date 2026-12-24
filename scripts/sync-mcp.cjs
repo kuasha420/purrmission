@@ -250,7 +250,7 @@ function syncMcp() {
       if (!globalConfig.mcpServers || typeof globalConfig.mcpServers !== 'object') {
         globalConfig.mcpServers = {};
       }
-    } catch (e) {
+    } catch {
       console.warn('⚠️  Warning: Global config found but invalid/unreadable. Overwriting.');
       globalConfig = { mcpServers: {} };
     }

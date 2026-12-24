@@ -81,13 +81,19 @@ Delegation-consent records grant no reveal authority; delegated reveal remains f
 | `/project member remove` | Remove a project member   |
 | `/project member list`   | List project members      |
 
+### 🩺 Diagnostics
+
+| Command                  | Description                                         |
+| ------------------------ | --------------------------------------------------- |
+| `/check-dm-connectivity` | Verify whether the bot can send you direct messages |
+
 ---
 
 ## Local Development
 
 ### Prerequisites
 
-- Node.js v24.10.1
+- Node.js v24.12.0 (pinned in `.nvmrc`)
 - PNPM (`corepack enable`)
 
 ### Quickstart
@@ -111,15 +117,28 @@ pnpm discord:deploy-commands
 
 ### Environment Variables
 
-| Variable            | Required | Description                        |
-| ------------------- | -------- | ---------------------------------- |
-| `DISCORD_BOT_TOKEN` | ✅       | Discord bot token                  |
-| `DISCORD_CLIENT_ID` | ✅       | Discord application ID             |
-| `DISCORD_GUILD_ID`  | ✅       | Guild for command deployment       |
-| `DATABASE_URL`      | ✅       | SQLite/PostgreSQL connection       |
-| `ENCRYPTION_KEY`    | ✅       | 32-byte hex for at-rest encryption |
-| `APP_PORT`          |          | HTTP port (default: 3001)          |
-| `EXTERNAL_API_URL`  |          | Public API URL for CLI             |
+| Variable                        | Required | Description                                                |
+| ------------------------------- | -------- | ---------------------------------------------------------- |
+| `DISCORD_BOT_TOKEN`             | ✅       | Discord bot token                                          |
+| `DISCORD_CLIENT_ID`             | ✅       | Discord application ID                                     |
+| `DISCORD_GUILD_ID`              | ✅       | Guild for command deployment                               |
+| `DATABASE_URL`                  | ✅       | SQLite/PostgreSQL connection (e.g. `file:../data/prod.db`) |
+| `ENCRYPTION_KEY`                | ✅       | 32-byte hex for at-rest encryption                         |
+| `CREDENTIAL_HMAC_KEYS_JSON`     | Prod ✅  | JSON key ring for credential digests                       |
+| `CREDENTIAL_HMAC_ACTIVE_KEY_ID` | Prod ✅  | Active key ID in `CREDENTIAL_HMAC_KEYS_JSON`               |
+| `AUDIT_INTEGRITY_KEY`           | ✅       | Purpose-specific 32-byte hex audit HMAC key                |
+| `AUDIT_INTEGRITY_KEYS_JSON`     | Optional | Historical audit HMAC key ring JSON                        |
+| `OUTBOX_INTEGRITY_KEY`          | ✅       | Distinct 32-byte hex outbox HMAC key                       |
+| `OUTBOX_INTEGRITY_KEYS_JSON`    | Optional | Historical outbox HMAC key ring JSON                       |
+| `AUDIT_RETENTION_DAYS`          | Prod ✅  | Audit log retention window in days                         |
+| `BACKUP_OFFSITE_DIR`            | Prod ✅  | Absolute separately mounted offsite backup directory       |
+| `BACKUP_ACTIVE_KEY_ID`          | Prod ✅  | Active key ID in `BACKUP_ENCRYPTION_KEYS_JSON`             |
+| `BACKUP_ENCRYPTION_KEYS_JSON`   | Prod ✅  | Dedicated AES-256-GCM backup key ring JSON                 |
+| `BACKUP_RETENTION_DAYS`         | Prod ✅  | Offsite backup retention window in days                    |
+| `BACKUP_MIN_RECOVERY_COPIES`    | Prod ✅  | Minimum valid backup copies retained                       |
+| `BACKUP_MAX_DATABASE_BYTES`     | Prod ✅  | Max SQLite snapshot size in bytes                          |
+| `APP_PORT`                      |          | HTTP port (default: `3000`)                                |
+| `EXTERNAL_API_URL`              |          | Public API URL for CLI                                     |
 
 ### Database
 
@@ -132,18 +151,38 @@ pnpm prisma:deploy    # Reconcile RBAC data, then apply migrations (required dep
 
 ---
 
+## Modular Layout
+
+```
+src/
+├── index.ts                 # Bootstrap, graceful shutdown, periodic cleanup/TTL pruning
+├── config/                  # env.ts, auditSecurity.ts
+├── domain/
+│   ├── services/            # approval, callback, resource, resource-credential, secret, totp
+│   └── repositories/        # Prisma repositories per aggregate + types.ts
+├── discord/commands/        # 8 top-level slash commands & interaction routing
+├── http/routes/             # Fastify route plugins (auth, callbacks, credentials, fields, health, projects, requests, totp)
+├── infra/                   # Prisma client, AES-256-GCM crypto, rate limiter
+└── logging/                 # Shared structured logger & correlation context
+```
+
 ## API Endpoints
 
-| Endpoint                                        | Method   | Description                    |
-| ----------------------------------------------- | -------- | ------------------------------ |
-| `/health`                                       | GET      | Health check                   |
-| `/api/auth/device/code`                         | POST     | Initiate CLI device flow       |
-| `/api/auth/token`                               | POST     | Exchange device code for token |
-| `/api/projects`                                 | GET/POST | Project management             |
-| `/api/projects/:id/environments`                | GET/POST | Environment management         |
-| `/api/projects/:id/environments/:envId/secrets` | GET/PUT  | Secret sync                    |
-| `/api/requests`                                 | POST     | Create approval request        |
-| `/api/requests/:id`                             | GET      | Check request status           |
+| Endpoint                                               | Method          | Description                                |
+| ------------------------------------------------------ | --------------- | ------------------------------------------ |
+| `/health`                                              | GET             | Health check                               |
+| `/api/auth/device/code`                                | POST            | Initiate CLI device flow                   |
+| `/api/auth/token`                                      | POST            | Exchange device code for token             |
+| `/api/auth/credentials`                                | GET             | List caller's active credentials           |
+| `/api/auth/credentials/:credentialId`                  | DELETE          | Revoke a caller-owned credential           |
+| `/api/projects`                                        | GET/POST        | Project management                         |
+| `/api/projects/:id/environments`                       | GET/POST        | Environment management                     |
+| `/api/projects/:id/environments/:envId/secrets`        | GET/PUT         | Secret metadata list / upsert              |
+| `/api/projects/:id/environments/:envId/secrets/reveal` | POST            | Grant-gated secret value reveal            |
+| `/api/resources/:id/credentials`                       | GET/POST/DELETE | Resource credential lifecycle management   |
+| `/api/resources/:id/callbacks`                         | GET/POST/DELETE | Registered callback destination management |
+| `/api/requests`                                        | GET/POST        | List or create approval requests           |
+| `/api/requests/:id`                                    | GET             | Check request status                       |
 
 ---
 

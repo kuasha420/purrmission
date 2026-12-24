@@ -704,6 +704,26 @@ export class InMemoryTOTPRepository implements TOTPRepository {
     }
     return false;
   }
+
+  async pruneExpiredConsents(
+    now: Date = new Date()
+  ): Promise<{ linkConsents: number; delegationConsents: number }> {
+    let linkConsents = 0;
+    for (const [id, consent] of this.linkConsents.entries()) {
+      if (consent.expiresAt < now) {
+        this.linkConsents.delete(id);
+        linkConsents++;
+      }
+    }
+    let delegationConsents = 0;
+    for (const [id, consent] of this.delegationConsents.entries()) {
+      if (consent.expiresAt < now) {
+        this.delegationConsents.delete(id);
+        delegationConsents++;
+      }
+    }
+    return { linkConsents, delegationConsents };
+  }
 }
 
 /**
@@ -1089,6 +1109,21 @@ export class InMemoryOutboxRepository implements OutboxRepository {
       event.lastErrorCode = lastErrorCode ?? null;
       event.updatedAt = new Date();
     }
+  }
+
+  async pruneTerminalEvents(
+    options: { now?: Date; retentionMs?: number } = {},
+    _tx?: Prisma.TransactionClient
+  ): Promise<number> {
+    const now = options.now ?? new Date();
+    const retentionMs = options.retentionMs ?? 30 * 24 * 60 * 60 * 1000;
+    const cutoff = new Date(now.getTime() - retentionMs);
+    const before = this.events.length;
+    this.events = this.events.filter(
+      (event) =>
+        !((event.status === 'PROCESSED' || event.status === 'FAILED') && event.updatedAt < cutoff)
+    );
+    return before - this.events.length;
   }
 }
 
@@ -1548,6 +1583,25 @@ export class InMemoryApprovalGrantRepository implements ApprovalGrantRepository 
       return true;
     }
     return false;
+  }
+
+  async pruneStaleGrants(
+    options: { now?: Date; consumedRetentionMs?: number } = {},
+    _tx?: Prisma.TransactionClient
+  ): Promise<number> {
+    const now = options.now ?? new Date();
+    const consumedRetentionMs = options.consumedRetentionMs ?? 24 * 60 * 60 * 1000;
+    const consumedCutoff = new Date(now.getTime() - consumedRetentionMs);
+    let removed = 0;
+    for (const [id, grant] of this.grants.entries()) {
+      const isExpired = grant.expiresAt < now;
+      const isOldConsumed = grant.consumedAt !== null && grant.consumedAt < consumedCutoff;
+      if (isExpired || isOldConsumed) {
+        this.grants.delete(id);
+        removed++;
+      }
+    }
+    return removed;
   }
 }
 

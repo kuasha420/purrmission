@@ -8,14 +8,11 @@ This guide explains how to safely test the deployment pipeline locally using `ac
 - [Distrobox](https://distrobox.it/)
 - [nektos/act](https://github.com/nektos/act)
 
-## Local Simulation (Dry Run)
+## Local Simulation & Distrobox Verification
 
-The `deploy.yml` workflow now supports a `workflow_dispatch` trigger with a `dry_run` input (default: `true`).
-When enabled, no destructive actions (SSH/SCP) are performed. Instead, a simulation script runs on the runner to verify behavior.
+The `deploy.yml` workflow triggers on pushes to `deploy` or manual `workflow_dispatch` (no extra workflow inputs). It builds artifacts, validates `.env`, performs a verified encrypted offsite backup round trip before touching persistent state, and deploys via `pnpm prisma:deploy`.
 
-### Running with Act
-
-Use the helper script to run the workflow locally:
+Use `act` locally for safe runner simulation:
 
 ```bash
 ./scripts/ci/act-deploy.sh
@@ -25,16 +22,9 @@ This will:
 
 1. Load secrets from `.github/act/deploy.secrets`
 2. Load env from `.github/act/deploy.env`
-3. Execute the `deploy` workflow in dry-run mode
-4. Run the simulation step
+3. Execute the `deploy` workflow locally inside Act
 
-To run a "real" (simulated) deploy inside Act:
-
-```bash
-./scripts/ci/act-deploy.sh false
-```
-
-**Note:** This will attempt to SSH/SCP if you provide valid credentials in `.secrets`. If you use the default dummy secrets, it will fail connection, which is expected.
+**Note:** Providing valid SSH credentials in `.secrets` will attempt to connect to the target host; default dummy secrets fail connection safely as expected.
 
 ## Distrobox Verification
 
@@ -73,6 +63,6 @@ Then run the simulation manually:
 
 ## Configuration
 
-- **Distrobox Images**: Defined in `distrobox.ini`. Default: `node:lts-bookworm`.
+- **Distrobox Images**: Defined in `distrobox.ini`. Default: `node:24-bookworm`.
 - **Act Image**: Defined in `.actrc`.
 - **Secrets**: Copy `.github/act/deploy.secrets.example` to `.github/act/deploy.secrets` and adjust if needed.

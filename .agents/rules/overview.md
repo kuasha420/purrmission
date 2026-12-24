@@ -25,8 +25,12 @@ purrmission/
 │   │   ├── src/
 │   │   │   ├── discord/       # Discord handlers, client & slash commands
 │   │   │   │   └── commands/  # Slash command definitions
-│   │   │   ├── domain/        # Core logic: models, repositories, and services
-│   │   │   ├── http/          # Fastify server router & endpoints
+│   │   │   ├── domain/
+│   │   │   │   ├── repositories/ # Prisma repositories per aggregate
+│   │   │   │   └── services/  # Domain services (approval, callback, resource, secret, totp)
+│   │   │   ├── http/
+│   │   │   │   └── routes/    # Fastify route plugins
+│   │   │   ├── infra/         # Prisma client, AES-256-GCM crypto, rate limiter
 │   │   │   └── logging/       # Shared logger instance
 │   └── pawthy/                # Pawthy CLI for credential sync
 ├── prisma/                    # Schema definition & SQLite migrations
@@ -46,8 +50,8 @@ purrmission/
 - **Models**:
   - **Resource**: Gated credentials or actions requiring authorization.
   - **Guardian**: Users who vote on requests (`OWNER` or `GUARDIAN`).
-  - **ApprovalRequest**: Tracks approval status (`PENDING`, `APPROVED`, `DENIED`, `EXPIRED`).
-- **Modes**: Supports approval modes like `REQUIRE_ALL` or `REQUIRE_ANY`.
+  - **ApprovalRequest**: Tracks approval status (`PENDING`, `APPROVED`, `DENIED`, `EXPIRED`, `CANCELLED`).
+- **Modes**: Uses `ONE_OF_N` approval mode.
 
 ### 3. Projects & Environments Scoping
 
@@ -58,8 +62,8 @@ purrmission/
 ### 4. Device Flow & API Auth
 
 - **AuthSession**: Manages device code authentication sessions (`deviceCode`, `userCode`, status checking).
-- **ApiToken**: Long-lived access tokens associated with Discord users, hashed at rest, with mandatory expiration.
-- **Fastify API Server**: Enforces Bearer token validation matching active `ApiToken` records.
+- **Credential**: Stores scoped, expiring credentials (`RESOURCE_API_KEY`, `PAWTHY_TOKEN`, `SERVICE_CREDENTIAL`) as purpose-separated HMAC digests with key-ring rotation.
+- **Fastify API Server**: Enforces Bearer token validation matching active, non-revoked, non-expired `Credential` records.
 
 ---
 
@@ -70,6 +74,6 @@ purrmission/
 - [x] TOTP generator, validator, and rate limiting.
 - [x] Discord command registration and base flow.
 - [x] Native test suite (`node:test`) integration.
-- [ ] Complete HTTP API endpoints implementation.
-- [ ] Finalize remaining guardian and project-management slash commands.
-- [ ] Add deployment automation (CI/CD) and integration test suites.
+- [x] Complete HTTP API endpoints implementation.
+- [x] Finalize remaining guardian and project-management slash commands.
+- [x] Add deployment automation (CI/CD) and integration test suites.

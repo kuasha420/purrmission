@@ -45,6 +45,11 @@ coverage/
 # SQLite
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
+
+# Backups
+backups/
 
 # Turbo cache
 .turbo/

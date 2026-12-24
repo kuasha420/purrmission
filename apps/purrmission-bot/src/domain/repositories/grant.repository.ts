@@ -32,6 +32,11 @@ export interface ApprovalGrantRepository {
   consume(id: string, tx?: Prisma.TransactionClient): Promise<boolean>;
 
   revoke(id: string, reason?: string, tx?: Prisma.TransactionClient): Promise<boolean>;
+
+  pruneStaleGrants(
+    options?: { now?: Date; consumedRetentionMs?: number },
+    tx?: Prisma.TransactionClient
+  ): Promise<number>;
 }
 
 export class PrismaApprovalGrantRepository implements ApprovalGrantRepository {
@@ -182,6 +187,22 @@ export class PrismaApprovalGrantRepository implements ApprovalGrantRepository {
       },
     });
     return result.count === 1;
+  }
+
+  async pruneStaleGrants(
+    options: { now?: Date; consumedRetentionMs?: number } = {},
+    tx?: Prisma.TransactionClient
+  ): Promise<number> {
+    const client = tx || this.prisma;
+    const now = options.now ?? new Date();
+    const consumedRetentionMs = options.consumedRetentionMs ?? 24 * 60 * 60 * 1000;
+    const consumedCutoff = new Date(now.getTime() - consumedRetentionMs);
+    const result = await client.approvalGrant.deleteMany({
+      where: {
+        OR: [{ expiresAt: { lt: now } }, { consumedAt: { lt: consumedCutoff } }],
+      },
+    });
+    return result.count;
   }
 
   private mapRow(row: PrismaApprovalGrant): ApprovalGrant {

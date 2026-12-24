@@ -58,7 +58,7 @@ const encryptionSchema = z.object({
     .regex(/^[0-9a-fA-F]{64}$/, 'ENCRYPTION_KEY must be a 64-character hexadecimal string'),
 });
 
-export const fullSchema = coreSchema.merge(encryptionSchema);
+export const fullSchema = coreSchema.extend(encryptionSchema.shape);
 
 /**
  * Validated environment configuration.
@@ -71,7 +71,7 @@ function loadEnv() {
 
   if (!coreResult.success) {
     console.error('❌ Invalid core environment configuration:');
-    console.error(coreResult.error.format());
+    console.error(z.prettifyError(coreResult.error));
     process.exit(1);
   }
 

@@ -5,7 +5,7 @@ export default tseslint.config(
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    ignores: ['**/dist/**', '**/node_modules/**', '**/*.js', '**/*.cjs'],
+    ignores: ['**/dist/**', '**/dist-scripts/**', '**/node_modules/**', '**/*.js'],
   },
   {
     files: ['**/*.ts'],
@@ -17,11 +17,32 @@ export default tseslint.config(
       // Prefer explicit types for function returns
       '@typescript-eslint/explicit-function-return-type': 'off',
 
-      // Allow any for MVP, tighten in production
-      '@typescript-eslint/no-explicit-any': 'warn',
-
-      // Allow non-null assertions for MVP
-      '@typescript-eslint/no-non-null-assertion': 'warn',
+      // Strict safety rules
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-non-null-assertion': 'error',
+    },
+  },
+  {
+    files: ['**/*.cjs'],
+    languageOptions: {
+      ecmaVersion: 2024,
+      sourceType: 'commonjs',
+      globals: {
+        Buffer: 'readonly',
+        URL: 'readonly',
+        __dirname: 'readonly',
+        __filename: 'readonly',
+        console: 'readonly',
+        exports: 'writable',
+        module: 'readonly',
+        process: 'readonly',
+        require: 'readonly',
+        structuredClone: 'readonly',
+      },
+    },
+    rules: {
+      '@typescript-eslint/no-require-imports': 'off',
+      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
     },
   }
 );

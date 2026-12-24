@@ -4,9 +4,6 @@
   "description": "Discord-based multi-user approval gate with HTTP API for external services",
   "private": true,
   "type": "module",
-  "workspaces": [
-    "apps/*"
-  ],
   "scripts": {
     "dev": "pnpm dev:purrmission",
     "lint": "eslint .",
@@ -36,9 +33,9 @@
   },
   "packageManager": "pnpm@9.15.1",
   "dependencies": {
-    "@prisma/client": "6.19.1",
+    "@prisma/client": "6.19.3",
     "dotenv": "^17.2.3",
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@commitlint/cli": "20.4.1",
@@ -49,7 +46,7 @@
     "husky": "9.1.7",
     "lint-staged": "16.2.7",
     "prettier": "3.7.4",
-    "prisma": "6.19.1",
+    "prisma": "6.19.3",
     "tsup": "^8.3.5",
     "tsx": "^4.23.16",
     "turbo": "^2.11.17",
@@ -64,6 +61,7 @@
       "brace-expansion@<2.0.0": "^1.1.21",
       "brace-expansion@>=2.0.0 <3.0.0": "^2.1.7",
       "cross-spawn@>=7.0.0 <8.0.0": "^7.1.1",
+      "deepmerge-ts": "^8.0.2",
       "defu@>=6.0.0 <7.0.0": "^6.1.5",
       "effect@>=3.0.0 <4.0.0": "^3.22.1",
       "fast-uri@>=3.0.0 <4.0.0": "^3.1.9",

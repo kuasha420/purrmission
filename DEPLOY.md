@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Node.js v24.10.1+
+- Node.js v24.12.0+ (pinned in `.nvmrc`)
 - NVM installed for the deployment account at `$HOME/.nvm` (the workflow installs and selects the
   artifact-pinned `.nvmrc` runtime before backup verification)
 - PNPM (v9+) via Corepack
@@ -10,7 +10,7 @@
 
 ## Setup
 
-1. **Clone/Copy Project**: Ensure the project files are on the server (usually via CI/CD `deploy.yml`).
+1. **Clone/Copy Project**: Deployment is automated via `.github/workflows/deploy.yml` on pushes to `deploy` or manual `workflow_dispatch`. The workflow validates environment config, runs a verified encrypted offsite backup round trip before touching persistent state, cleans ephemeral build paths, and executes `pnpm prisma:deploy`.
 2. **Environment Variables**:
    - Create a `.env` file in the **project root directory** (where `package.json` is).
    - This file must contain:
@@ -46,6 +46,7 @@ The following are **never deleted** during deployment:
 | `*.sqlite-*`  | SQLite WAL mode sidecars                       |
 | `*.sqlite3-*` | SQLite WAL mode sidecars                       |
 | `data/`       | Persistent data directory (recursive)          |
+| `backups/`    | Preserved backup staging directory (recursive) |
 
 ### Recommended Database Location
 
