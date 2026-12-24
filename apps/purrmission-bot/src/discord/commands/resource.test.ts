@@ -10,15 +10,10 @@ import {
   createMockAutocompleteInteraction,
   createMockChatInputInteraction,
   createMockDiscordClient,
+  extractDiscordText,
 } from '../../test/discordMock.js';
 
-function replyContent(payload: unknown): string {
-  if (typeof payload === 'string') return payload;
-  if (payload && typeof payload === 'object' && 'content' in payload) {
-    return String((payload as { content?: unknown }).content ?? '');
-  }
-  return '';
-}
+const replyContent = extractDiscordText;
 
 describe('resource command module', () => {
   afterEach(() => {
@@ -92,6 +87,41 @@ describe('resource command module', () => {
       });
       await handleResourceAutocomplete(matchHandle.interaction, context);
       assert.deepEqual(matchHandle.respondCalls, [[{ name: 'My Cool Resource', value: 'res-1' }]]);
+
+      // Duplicate resource names are disambiguated with short ID prefix
+      const dup1 = await repositories.resources.create({
+        id: 'dup-aaaa-1111',
+        name: 'Shared Name',
+        mode: 'ONE_OF_N',
+      });
+      const dup2 = await repositories.resources.create({
+        id: 'dup-bbbb-2222',
+        name: 'Shared Name',
+        mode: 'ONE_OF_N',
+      });
+      await repositories.guardians.add({
+        id: 'g-dup-1',
+        resourceId: dup1.id,
+        discordUserId: 'user-dup',
+        role: 'OWNER',
+      });
+      await repositories.guardians.add({
+        id: 'g-dup-2',
+        resourceId: dup2.id,
+        discordUserId: 'user-dup',
+        role: 'OWNER',
+      });
+      const dupHandle = createMockAutocompleteInteraction({
+        userId: 'user-dup',
+        options: { focused: { name: 'resource-id', value: 'shared' } },
+      });
+      await handleResourceAutocomplete(dupHandle.interaction, context);
+      assert.deepEqual(dupHandle.respondCalls, [
+        [
+          { name: 'Shared Name (dup-aaaa)', value: 'dup-aaaa-1111' },
+          { name: 'Shared Name (dup-bbbb)', value: 'dup-bbbb-2222' },
+        ],
+      ]);
 
       const emptyHandle = createMockAutocompleteInteraction({
         userId: 'user-no-resources',
@@ -205,8 +235,9 @@ describe('resource command module', () => {
         options: { subcommand: 'register', strings: { name: 'Prod Vault' } },
       });
       await handleResourceCommand(ok.interaction, context);
-      assert.match(replyContent(ok.replyCalls[0]), /Resource registered successfully/);
+      assert.match(replyContent(ok.replyCalls[0]), /Resource Registered/);
       assert.match(replyContent(ok.replyCalls[0]), /Prod Vault/);
+      assert.match(replyContent(ok.replyCalls[0]), /\|\|```text\n[\s\S]+\n```\|\|/);
 
       mock.method(services.resource, 'createResource', async () => {
         throw new Error('DB unavailable');
@@ -227,7 +258,10 @@ describe('resource command module', () => {
         options: { subcommand: 'list' },
       });
       await handleResourceCommand(empty.interaction, context);
-      assert.equal(replyContent(empty.replyCalls[0]), 'You do not own or guard any resources yet.');
+      assert.match(
+        replyContent(empty.replyCalls[0]),
+        /You do not own or guard any resources yet\./
+      );
 
       // Orphaned guardianship: guardian row exists without backing resource
       repositories.guardians.findByUserId = async (userId: string) =>
@@ -247,9 +281,9 @@ describe('resource command module', () => {
         options: { subcommand: 'list' },
       });
       await handleResourceCommand(orphan.interaction, context);
-      assert.equal(
+      assert.match(
         replyContent(orphan.replyCalls[0]),
-        'You do not own or guard any resources (orphaned records found).'
+        /You do not own or guard any resources \(orphaned records found\)\./
       );
     });
 
@@ -304,7 +338,7 @@ describe('resource command module', () => {
         },
       });
       await handleResourceCommand(addHandle.interaction, context);
-      assert.match(replyContent(addHandle.replyCalls[0]), /Field added successfully/i);
+      assert.match(replyContent(addHandle.replyCalls[0]), /Secret Field Saved/i);
       const saved = await repositories.resourceFields.findByResourceAndName(linkedResId, 'DB_URL');
       assert.equal(saved?.value, 'postgres://secret');
     });
@@ -411,7 +445,8 @@ describe('resource command module', () => {
       const removeRes = await runField('remove');
 
       assert.match(addRes.content, /do not have permission to add fields/i);
-      assert.match(getRes.content, /access request sent/i);
+      assert.match(getRes.content, /Access Request Submitted/i);
+      assert.match(getRes.content, /<t:\d+:R>/);
       assert.match(removeRes.content, /do not have permission to remove fields/i);
       assert.equal(getRes.dmCount, 0);
       assert.equal(
@@ -419,6 +454,40 @@ describe('resource command module', () => {
         null
       );
       assert.ok(await repositories.resourceFields.findByResourceAndName(resourceId, 'EXISTING'));
+    });
+
+    it('delivers >4KB secret containing || and backtick runs without truncation or exceeding 2000 chars', async () => {
+      const { context, services } = createContext();
+      const owner = createDiscordPrincipal('owner-big-secret');
+      const { resource } = await services.resource.createResource('Big Vault', owner);
+      const trickyValue = `${'x'.repeat(1890)}||${'`'.repeat(10)}z`.repeat(3);
+      await services.resource.createField(resource.id, 'BIG_KEY', trickyValue, owner);
+
+      const handle = createMockChatInputInteraction({
+        userId: 'owner-big-secret',
+        options: {
+          subcommandGroup: 'fields',
+          subcommand: 'get',
+          strings: { 'resource-id': resource.id, name: 'BIG_KEY' },
+        },
+      });
+      await handleResourceCommand(handle.interaction, context);
+
+      assert.match(replyContent(handle.replyCalls[0]), /Sent to your DMs/);
+      assert.ok(handle.userHandle.dmCalls.length >= 4);
+      const chunkMessages = handle.userHandle.dmCalls.slice(1);
+      const reconstructed = chunkMessages
+        .map((payload) => {
+          const text = extractDiscordText(payload);
+          assert.ok(text.length <= 2000, `DM chunk exceeded 2000 chars: ${text.length}`);
+          const match = /^(`{3,})text\n([\s\S]*)\n\1(?:\n_.*_)?$/.exec(text);
+          const spoilerMatch = /^\|\|(`{3,})text\n([\s\S]*)\n\1\|\|$/.exec(text);
+          const inner = match?.[2] ?? spoilerMatch?.[2];
+          assert.ok(inner !== undefined, `Unexpected chunk format: ${text.slice(0, 60)}`);
+          return inner;
+        })
+        .join('');
+      assert.equal(reconstructed, trickyValue);
     });
   });
 
@@ -459,7 +528,7 @@ describe('resource command module', () => {
         },
       });
       await handleResourceCommand(linkHandle.interaction, context);
-      assert.match(replyContent(linkHandle.replyCalls[0]), /2FA account linked successfully/);
+      assert.match(replyContent(linkHandle.replyCalls[0]), /2FA Account Linked/);
 
       // Get (DM code)
       mock.method(rateLimiter, 'check', () => true);
@@ -472,9 +541,11 @@ describe('resource command module', () => {
         },
       });
       await handleResourceCommand(getHandle.interaction, context);
-      assert.match(replyContent(getHandle.replyCalls[0]), /2FA code sent to your DMs/);
+      assert.match(replyContent(getHandle.replyCalls[0]), /Sent to your DMs/);
       assert.equal(getHandle.userHandle.dmCalls.length, 1);
-      assert.match(String(getHandle.userHandle.dmCalls[0]), /\*\*\d{6}\*\*/);
+      const dmText = extractDiscordText(getHandle.userHandle.dmCalls[0]);
+      assert.match(dmText, /\|\|`\d{6}`\|\|/);
+      assert.match(dmText, /<t:\d+:R>/);
 
       // Rate-limited
       mock.method(rateLimiter, 'check', () => false);
@@ -499,7 +570,7 @@ describe('resource command module', () => {
         },
       });
       await handleResourceCommand(unlinkHandle.interaction, context);
-      assert.match(replyContent(unlinkHandle.replyCalls[0]), /2FA account unlinked successfully/);
+      assert.match(replyContent(unlinkHandle.replyCalls[0]), /2FA Account Unlinked/);
       assert.equal(await services.resource.hasLinkedTOTP(resource.id), false);
     });
   });

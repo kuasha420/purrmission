@@ -9,8 +9,16 @@ import type { CommandContext } from './context.js';
 import { logger } from '../../logging/logger.js';
 import { createDiscordPrincipal } from '../../domain/principal.js';
 import { hasCapability } from '../../domain/policy.js';
+import {
+  discordTimestamp,
+  embedReply,
+  errorEmbed,
+  formatActionLabel,
+  infoEmbed,
+  inlineCode,
+} from '../ui/format.js';
 
-const OPAQUE_REQUEST_ERROR = '❌ Unable to submit access request for this target.';
+const OPAQUE_REQUEST_ERROR = 'Unable to submit access request for this target.';
 const ALLOWED_REQUEST_ACTIONS = new Set(['secret.value.read', 'totp.code.read']);
 const MAX_REQUEST_REASON_LENGTH = 500;
 
@@ -33,10 +41,9 @@ export async function handleRequestAccess(
     const { services, repositories } = context;
 
     if (!ALLOWED_REQUEST_ACTIONS.has(action)) {
-      await interaction.reply({
-        content: OPAQUE_REQUEST_ERROR,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(errorEmbed('❌ Request Failed', OPAQUE_REQUEST_ERROR), { ephemeral: true })
+      );
       return;
     }
 
@@ -54,37 +61,45 @@ export async function handleRequestAccess(
         resourceId,
       });
       if (!secretMeta.allowed && !totpMeta.allowed) {
-        await interaction.reply({
-          content: OPAQUE_REQUEST_ERROR,
-          ephemeral: true,
-        });
+        await interaction.reply(
+          embedReply(errorEmbed('❌ Request Failed', OPAQUE_REQUEST_ERROR), { ephemeral: true })
+        );
         return;
       }
     }
 
     if (action === 'secret.value.read' && !fieldName) {
-      await interaction.reply({
-        content: '❌ Please specify `field-name` when requesting access to a secret field.',
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          errorEmbed(
+            '❌ Missing Field Name',
+            `Please specify ${inlineCode('field-name')} when requesting access to a secret field.`
+          ),
+          { ephemeral: true }
+        )
+      );
       return;
     }
 
     if (action === 'totp.code.read' && fieldName) {
-      await interaction.reply({
-        content: '❌ Do not specify `field-name` when requesting a linked 2FA code.',
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          errorEmbed(
+            '❌ Unexpected Field Name',
+            `Do not specify ${inlineCode('field-name')} when requesting a linked 2FA code.`
+          ),
+          { ephemeral: true }
+        )
+      );
       return;
     }
 
     // Lookup metadata only after visibility is verified
     const resource = await repositories.resources.findMetadataById(resourceId);
     if (!resource) {
-      await interaction.reply({
-        content: OPAQUE_REQUEST_ERROR,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(errorEmbed('❌ Request Failed', OPAQUE_REQUEST_ERROR), { ephemeral: true })
+      );
       return;
     }
 
@@ -109,10 +124,9 @@ export async function handleRequestAccess(
 
     if (!result.success || !result.request) {
       logger.error('Failed to create approval request', { error: result.error });
-      await interaction.reply({
-        content: OPAQUE_REQUEST_ERROR,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(errorEmbed('❌ Request Failed', OPAQUE_REQUEST_ERROR), { ephemeral: true })
+      );
       return;
     }
 
@@ -123,32 +137,47 @@ export async function handleRequestAccess(
       userId,
     });
 
-    const targetLine = targetKey ? `Field: \`${targetKey}\`` : 'Target: Linked 2FA code';
+    const fields = [
+      { name: 'Resource', value: `**${resource.name}**`, inline: true },
+      { name: 'Action', value: formatActionLabel(action), inline: true },
+      {
+        name: 'Target',
+        value: targetKey ? inlineCode(targetKey) : 'Linked 2FA code',
+        inline: true,
+      },
+      { name: 'Request ID', value: inlineCode(result.request.id), inline: false },
+      ...(result.request.expiresAt
+        ? [
+            {
+              name: 'Expires',
+              value: discordTimestamp(result.request.expiresAt, 'R'),
+              inline: true,
+            },
+          ]
+        : []),
+    ];
 
-    await interaction.reply({
-      content: [
-        `📝 **Access request submitted for ${resource.name}**`,
-        '',
-        `Request ID: \`${result.request.id}\``,
-        targetLine,
-        '',
-        '_Guardians have been notified. You will be contacted when a decision is made._',
-      ].join('\n'),
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        infoEmbed('📝 Access Request Submitted', undefined, {
+          fields,
+          footer: 'Guardians have been notified via DM',
+          timestamp: true,
+        }),
+        { ephemeral: true }
+      )
+    );
   } catch (error) {
     logger.error('Error handling requestAccess command', { error });
     try {
+      const payload = embedReply(
+        errorEmbed('❌ Request Failed', 'An unexpected error occurred while requesting access.'),
+        { ephemeral: true }
+      );
       if (interaction.replied || interaction.deferred) {
-        await interaction.followUp({
-          content: '❌ An unexpected error occurred while requesting access.',
-          ephemeral: true,
-        });
+        await interaction.followUp(payload);
       } else {
-        await interaction.reply({
-          content: '❌ An unexpected error occurred while requesting access.',
-          ephemeral: true,
-        });
+        await interaction.reply(payload);
       }
     } catch (replyError) {
       logger.error('Failed to send error reply in requestAccess command', { error: replyError });

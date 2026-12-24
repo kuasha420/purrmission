@@ -1,36 +1,103 @@
 import type {
+  APIEmbed,
   AutocompleteInteraction,
   ButtonInteraction,
   ChatInputCommandInteraction,
   Client,
   InteractionReplyOptions,
   Message,
+  MessageCreateOptions,
   MessageEditOptions,
   User,
 } from 'discord.js';
 
 export type ReplyPayload = string | InteractionReplyOptions;
 export type EditReplyPayload = string | MessageEditOptions;
+export type DmPayload = string | MessageCreateOptions;
 export type AutocompleteChoice = { name: string; value: string };
+
+interface EmbedLike {
+  title?: string | null;
+  description?: string | null;
+  fields?: Array<{ name?: string | null; value?: string | null }>;
+  footer?: { text?: string | null } | null;
+  data?: APIEmbed;
+  toJSON?: () => APIEmbed;
+}
+
+/**
+ * Flatten any Discord reply/DM/edit payload into searchable plain text containing `content`
+ * plus every embed's `title`, `description`, `fields[].name`, `fields[].value`, and `footer.text`.
+ */
+export function extractDiscordText(payload: unknown): string {
+  if (typeof payload === 'string') {
+    return payload;
+  }
+  if (!payload || typeof payload !== 'object') {
+    return '';
+  }
+
+  const record = payload as { content?: unknown; embeds?: unknown };
+  const parts: string[] = [];
+
+  if (typeof record.content === 'string' && record.content.length > 0) {
+    parts.push(record.content);
+  }
+
+  if (Array.isArray(record.embeds)) {
+    for (const rawEmbed of record.embeds) {
+      if (!rawEmbed || typeof rawEmbed !== 'object') {
+        continue;
+      }
+      const embedObj = rawEmbed as EmbedLike;
+      const api: APIEmbed =
+        typeof embedObj.toJSON === 'function'
+          ? embedObj.toJSON()
+          : (embedObj.data ?? (embedObj as APIEmbed));
+
+      if (typeof api.title === 'string' && api.title.length > 0) {
+        parts.push(api.title);
+      }
+      if (typeof api.description === 'string' && api.description.length > 0) {
+        parts.push(api.description);
+      }
+      if (Array.isArray(api.fields)) {
+        for (const field of api.fields) {
+          if (typeof field.name === 'string' && field.name.length > 0) {
+            parts.push(field.name);
+          }
+          if (typeof field.value === 'string' && field.value.length > 0) {
+            parts.push(field.value);
+          }
+        }
+      }
+      if (api.footer && typeof api.footer.text === 'string' && api.footer.text.length > 0) {
+        parts.push(api.footer.text);
+      }
+    }
+  }
+
+  return parts.join('\n');
+}
 
 export interface MockUserOptions {
   id?: string;
   tag?: string;
   bot?: boolean;
-  createDM?: () => Promise<{ send: (payload: string | { content: string }) => Promise<unknown> }>;
+  createDM?: () => Promise<{ send: (payload: DmPayload) => Promise<unknown> }>;
 }
 
 export interface MockUserHandle {
   user: User;
-  dmCalls: Array<string | { content: string }>;
+  dmCalls: DmPayload[];
 }
 
 export function createMockUser(options: MockUserOptions = {}): MockUserHandle {
-  const dmCalls: Array<string | { content: string }> = [];
+  const dmCalls: DmPayload[] = [];
   const createDM =
     options.createDM ??
     (async () => ({
-      send: async (payload: string | { content: string }) => {
+      send: async (payload: DmPayload) => {
         dmCalls.push(payload);
         return {};
       },

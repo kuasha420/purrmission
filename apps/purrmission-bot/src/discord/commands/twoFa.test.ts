@@ -24,15 +24,15 @@ import {
   createMockAutocompleteInteraction,
   createMockChatInputInteraction,
   createMockUser,
+  extractDiscordText,
 } from '../../test/discordMock.js';
 
 function replyInfo(payload: unknown): { content: string; ephemeral?: boolean } {
-  if (typeof payload === 'string') return { content: payload };
-  if (payload && typeof payload === 'object') {
-    const obj = payload as { content?: unknown; ephemeral?: boolean };
-    return { content: String(obj.content ?? ''), ephemeral: obj.ephemeral };
-  }
-  return { content: '' };
+  const ephemeral =
+    payload && typeof payload === 'object'
+      ? (payload as { ephemeral?: boolean }).ephemeral
+      : undefined;
+  return { content: extractDiscordText(payload), ephemeral };
 }
 
 describe('twoFa command module', () => {
@@ -105,7 +105,7 @@ describe('twoFa command module', () => {
       await handle2FACommand(handle.interaction, context);
       assert.equal(handle.replyCalls.length, 1);
       const reply = replyInfo(handle.replyCalls[0]);
-      assert.equal(reply.content, 'Unknown subcommand: unknown_sub');
+      assert.match(reply.content, /Unknown subcommand: `?unknown_sub`?/);
       assert.equal(reply.ephemeral, true);
     });
   });
@@ -133,10 +133,7 @@ describe('twoFa command module', () => {
         options: { subcommand: 'add', strings: { account: 'GitHub', mode: 'uri' } },
       });
       await handleAdd2FA(missing.interaction, context);
-      assert.equal(
-        replyInfo(missing.replyCalls[0]).content,
-        '❌ You selected mode `uri` but did not provide a `uri` value.'
-      );
+      assert.match(replyInfo(missing.replyCalls[0]).content, /Missing URI/i);
     });
 
     it('adds account via secret mode with optional issuer and rejects missing secret', async () => {
@@ -153,17 +150,14 @@ describe('twoFa command module', () => {
         },
       });
       await handleAdd2FA(ok.interaction, context);
-      assert.match(replyInfo(ok.replyCalls[0]).content, /This account is \*\*personal\*\*/);
+      assert.match(replyInfo(ok.replyCalls[0]).content, /🔒 Personal/);
 
       const missing = createMockChatInputInteraction({
         userId: 'user-123',
         options: { subcommand: 'add', strings: { account: 'AWS', mode: 'secret' } },
       });
       await handleAdd2FA(missing.interaction, context);
-      assert.equal(
-        replyInfo(missing.replyCalls[0]).content,
-        '❌ You selected mode `secret` but did not provide a `secret` value.'
-      );
+      assert.match(replyInfo(missing.replyCalls[0]).content, /Missing Secret/i);
     });
 
     it('handles QR mode stub, unsupported mode, and creation errors', async () => {
@@ -172,14 +166,14 @@ describe('twoFa command module', () => {
         options: { subcommand: 'add', strings: { account: 'Test', mode: 'qr' } },
       });
       await handleAdd2FA(qr.interaction, context);
-      assert.match(replyInfo(qr.replyCalls[0]).content, /QR mode is not implemented yet/);
+      assert.match(replyInfo(qr.replyCalls[0]).content, /not implemented yet/i);
 
       const bad = createMockChatInputInteraction({
         userId: 'user-123',
         options: { subcommand: 'add', strings: { account: 'Test', mode: 'invalid' } },
       });
       await handleAdd2FA(bad.interaction, context);
-      assert.match(replyInfo(bad.replyCalls[0]).content, /Unsupported mode/);
+      assert.match(replyInfo(bad.replyCalls[0]).content, /Unsupported Mode/i);
 
       mock.method(services.resource, 'createTOTPAccount', async () => {
         throw new Error('Database connection failed');
@@ -192,7 +186,7 @@ describe('twoFa command module', () => {
         },
       });
       await handleAdd2FA(fail.interaction, context);
-      assert.match(replyInfo(fail.replyCalls[0]).content, /Failed to add 2FA account/);
+      assert.match(replyInfo(fail.replyCalls[0]).content, /Failed to add 2FA account/i);
     });
   });
 
@@ -203,9 +197,9 @@ describe('twoFa command module', () => {
         options: { subcommand: 'list' },
       });
       await handleList2FA(empty.interaction, context);
-      assert.equal(replyInfo(empty.replyCalls[0]).content, "You don't have any 2FA accounts yet.");
+      assert.match(replyInfo(empty.replyCalls[0]).content, /You don't have any 2FA accounts yet\./);
 
-      await seedAccount({ accountName: 'Google' });
+      await seedAccount({ accountName: 'Google', issuer: 'Alphabet' });
       await seedAccount({ accountName: 'AWS' });
 
       const populated = createMockChatInputInteraction({
@@ -214,8 +208,9 @@ describe('twoFa command module', () => {
       });
       await handleList2FA(populated.interaction, context);
       const content = replyInfo(populated.replyCalls[0]).content;
-      assert.match(content, /Your 2FA accounts/);
+      assert.match(content, /Your 2FA Accounts/);
       assert.match(content, /Google/);
+      assert.match(content, /Alphabet/);
       assert.match(content, /AWS/);
     });
   });
@@ -259,8 +254,8 @@ describe('twoFa command module', () => {
       });
       await handleGet2FA(ok.interaction, context);
       assert.equal(ok.userHandle.dmCalls.length, 1);
-      assert.match(String(ok.userHandle.dmCalls[0]), /BACKUP-1234/);
-      assert.match(replyInfo(ok.replyCalls[0]).content, /Backup key sent to your DMs/);
+      assert.match(extractDiscordText(ok.userHandle.dmCalls[0]), /\|\|`BACKUP-1234`\|\|/);
+      assert.match(replyInfo(ok.replyCalls[0]).content, /Sent to your DMs/);
 
       await seedAccount({ accountName: 'NoBackup' });
       const missingBackup = createMockChatInputInteraction({
@@ -273,6 +268,20 @@ describe('twoFa command module', () => {
       });
       await handleGet2FA(missingBackup.interaction, context);
       assert.match(replyInfo(missingBackup.replyCalls[0]).content, /No backup key found for/);
+
+      // Also verify personal TOTP code DM uses spoilerCode + live <t:unix:R> timestamp
+      const totpOk = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'get',
+          strings: { account: 'Google' },
+        },
+      });
+      await handleGet2FA(totpOk.interaction, context);
+      assert.equal(totpOk.userHandle.dmCalls.length, 1);
+      const totpText = extractDiscordText(totpOk.userHandle.dmCalls[0]);
+      assert.match(totpText, /\|\|`\d{6}`\|\|/);
+      assert.match(totpText, /<t:\d+:R>/);
 
       const closedDmUser = createMockUser({
         id: 'user-123',
@@ -290,6 +299,38 @@ describe('twoFa command module', () => {
       });
       await handleGet2FA(dmFail.interaction, context);
       assert.match(replyInfo(dmFail.replyCalls[0]).content, /couldn't send you a DM/);
+    });
+
+    it('delivers >4KB backup key with || and backticks via chunked DMs without truncation', async () => {
+      mock.method(rateLimiter, 'check', () => true);
+      const largeBackupKey = `${'k'.repeat(1885)}||${'`'.repeat(8)}q`.repeat(3);
+      await seedAccount({ accountName: 'HugeBackup', backupKey: largeBackupKey });
+
+      const ok = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'get',
+          strings: { account: 'HugeBackup' },
+          booleans: { backup: true },
+        },
+      });
+      await handleGet2FA(ok.interaction, context);
+
+      assert.match(replyInfo(ok.replyCalls[0]).content, /Sent to your DMs/);
+      assert.ok(ok.userHandle.dmCalls.length >= 4);
+      const chunkMessages = ok.userHandle.dmCalls.slice(1);
+      const reconstructed = chunkMessages
+        .map((payload) => {
+          const text = extractDiscordText(payload);
+          assert.ok(text.length <= 2000, `Backup DM chunk exceeded 2000 chars: ${text.length}`);
+          const match = /^(`{3,})text\n([\s\S]*)\n\1(?:\n_.*_)?$/.exec(text);
+          const spoilerMatch = /^\|\|(`{3,})text\n([\s\S]*)\n\1\|\|$/.exec(text);
+          const inner = match?.[2] ?? spoilerMatch?.[2];
+          assert.ok(inner !== undefined, `Unexpected chunk format: ${text.slice(0, 60)}`);
+          return inner;
+        })
+        .join('');
+      assert.equal(reconstructed, largeBackupKey);
     });
   });
 
@@ -316,7 +357,7 @@ describe('twoFa command module', () => {
         },
       });
       await handleUpdate2FA(handle.interaction, context);
-      assert.match(replyInfo(handle.replyCalls[0]).content, /Backup key updated successfully/);
+      assert.match(replyInfo(handle.replyCalls[0]).content, /Backup Key Updated/);
       assert.equal((await repositories.totp.findById(acc.id))?.backupKey, 'NEW-KEY-123');
     });
 
@@ -370,18 +411,30 @@ describe('twoFa command module', () => {
     });
 
     it('responds with matching personal account choices only', async () => {
-      await seedAccount({ accountName: 'Google-Personal', ownerDiscordUserId: 'user-123' });
+      await seedAccount({
+        accountName: 'Google-Personal',
+        issuer: 'Alphabet',
+        ownerDiscordUserId: 'user-123',
+      });
       await seedAccount({ accountName: 'AWS', ownerDiscordUserId: 'user-123' });
       await seedAccount({ accountName: 'Google-Other', ownerDiscordUserId: 'other-user' });
 
       const handle = createMockAutocompleteInteraction({
         userId: 'user-123',
-        options: { subcommand: 'get', focused: { name: 'account', value: 'goog' } },
+        options: { subcommand: 'get', focused: { name: 'account', value: 'alpha' } },
       });
       await handleTwoFaAutocomplete(handle.interaction, context);
       assert.equal(handle.respondCalls.length, 1);
       assert.equal(handle.respondCalls[0].length, 1);
-      assert.equal(handle.respondCalls[0][0].name, 'Google-Personal');
+      assert.equal(handle.respondCalls[0][0].name, 'Google-Personal (Alphabet)');
+      assert.equal(handle.respondCalls[0][0].value, 'Google-Personal');
+
+      const awsHandle = createMockAutocompleteInteraction({
+        userId: 'user-123',
+        options: { subcommand: 'get', focused: { name: 'account', value: 'aws' } },
+      });
+      await handleTwoFaAutocomplete(awsHandle.interaction, context);
+      assert.equal(awsHandle.respondCalls[0]?.[0]?.name, 'AWS');
     });
   });
 });

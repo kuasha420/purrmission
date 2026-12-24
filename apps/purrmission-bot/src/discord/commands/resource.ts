@@ -16,6 +16,7 @@ import { env } from '../../config/env.js';
 import { handleResourceIdAutocomplete } from './resourceAutocomplete.js';
 
 import { MAX_RESOURCE_NAME_LENGTH, hasResourceCapability } from './resource/helpers.js';
+import { DISCORD_LIMITS, embedReply, errorEmbed, inlineCode, truncate } from '../ui/format.js';
 import {
   handleFieldsAdd,
   handleFieldsGet,
@@ -87,7 +88,7 @@ export const resourceCommand = new SlashCommandBuilder()
       .addSubcommand((subcommand) =>
         subcommand
           .setName('get')
-          .setDescription('Get a field value from a resource')
+          .setDescription('Reveal a secret field via DM (or request guardian approval)')
           .addStringOption((option) =>
             option
               .setName('resource-id')
@@ -167,7 +168,7 @@ export const resourceCommand = new SlashCommandBuilder()
       .addSubcommand((subcommand) =>
         subcommand
           .setName('get')
-          .setDescription('Get the linked 2FA code for this resource')
+          .setDescription('Get the linked 2FA code via DM (or request guardian approval)')
           .addStringOption((option) =>
             option
               .setName('resource-id')
@@ -191,10 +192,15 @@ export async function handleResourceCommand(
   // Only field commands require ENCRYPTION_KEY
   const isFieldCommand = subcommandGroup === 'fields';
   if (isFieldCommand && !env.ENCRYPTION_KEY) {
-    await interaction.reply({
-      content: '❌ Resource field commands are disabled. The `ENCRYPTION_KEY` is not configured.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        errorEmbed(
+          '❌ Feature Disabled',
+          `Resource field commands are disabled. ${inlineCode('ENCRYPTION_KEY')} is not configured.`
+        ),
+        { ephemeral: true }
+      )
+    );
     return;
   }
 
@@ -208,10 +214,12 @@ export async function handleResourceCommand(
           await handleResourceList(interaction, context);
           break;
         default:
-          await interaction.reply({
-            content: `Unknown subcommand: ${subcommand}`,
-            ephemeral: true,
-          });
+          await interaction.reply(
+            embedReply(
+              errorEmbed('❌ Unknown Subcommand', `Unknown subcommand: ${inlineCode(subcommand)}`),
+              { ephemeral: true }
+            )
+          );
       }
       break;
     case 'fields':
@@ -229,10 +237,15 @@ export async function handleResourceCommand(
           await handleFieldsRemove(interaction, context);
           break;
         default:
-          await interaction.reply({
-            content: `Unknown resource fields subcommand: ${subcommand}`,
-            ephemeral: true,
-          });
+          await interaction.reply(
+            embedReply(
+              errorEmbed(
+                '❌ Unknown Subcommand',
+                `Unknown resource fields subcommand: ${inlineCode(subcommand)}`
+              ),
+              { ephemeral: true }
+            )
+          );
       }
       break;
     case '2fa':
@@ -247,17 +260,27 @@ export async function handleResourceCommand(
           await handleGet2FA(interaction, context);
           break;
         default:
-          await interaction.reply({
-            content: `Unknown resource 2fa subcommand: ${subcommand}`,
-            ephemeral: true,
-          });
+          await interaction.reply(
+            embedReply(
+              errorEmbed(
+                '❌ Unknown Subcommand',
+                `Unknown resource 2fa subcommand: ${inlineCode(subcommand)}`
+              ),
+              { ephemeral: true }
+            )
+          );
       }
       break;
     default:
-      await interaction.reply({
-        content: `Unknown subcommand group: ${subcommandGroup}`,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          errorEmbed(
+            '❌ Unknown Subcommand Group',
+            `Unknown subcommand group: ${inlineCode(String(subcommandGroup))}`
+          ),
+          { ephemeral: true }
+        )
+      );
   }
 }
 
@@ -310,8 +333,8 @@ export async function handleResourceAutocomplete(
     const filtered = fields.filter((f) => f.name.toLowerCase().includes(query));
 
     await interaction.respond(
-      filtered.slice(0, 25).map((f) => ({
-        name: f.name,
+      filtered.slice(0, DISCORD_LIMITS.AUTOCOMPLETE_CHOICES).map((f) => ({
+        name: truncate(f.name, DISCORD_LIMITS.AUTOCOMPLETE_NAME),
         value: f.name,
       }))
     );
@@ -326,11 +349,18 @@ export async function handleResourceAutocomplete(
     const accounts = await totp.findMetadataByOwnerDiscordUserId(userId);
 
     const query = focusedOption.value.toLowerCase();
-    const filtered = accounts.filter((a) => a.accountName.toLowerCase().includes(query));
+    const filtered = accounts.filter(
+      (a) =>
+        a.accountName.toLowerCase().includes(query) ||
+        (a.issuer?.toLowerCase().includes(query) ?? false)
+    );
 
     await interaction.respond(
-      filtered.slice(0, 25).map((a) => ({
-        name: a.accountName,
+      filtered.slice(0, DISCORD_LIMITS.AUTOCOMPLETE_CHOICES).map((a) => ({
+        name: truncate(
+          a.issuer ? `${a.accountName} (${a.issuer})` : a.accountName,
+          DISCORD_LIMITS.AUTOCOMPLETE_NAME
+        ),
         value: a.id,
       }))
     );

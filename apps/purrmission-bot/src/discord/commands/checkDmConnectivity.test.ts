@@ -1,15 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMockChatInputInteraction, createMockUser } from '../../test/discordMock.js';
+import {
+  createMockChatInputInteraction,
+  createMockUser,
+  extractDiscordText,
+} from '../../test/discordMock.js';
 import { handleCheckDmConnectivityCommand } from './checkDmConnectivity.js';
 
-function textOf(payload: unknown): string {
-  if (typeof payload === 'string') return payload;
-  if (payload && typeof payload === 'object' && 'content' in payload) {
-    return String((payload as { content?: unknown }).content ?? '');
-  }
-  return '';
-}
+const textOf = extractDiscordText;
 
 describe('handleCheckDmConnectivityCommand', () => {
   it('sends test DM and replies with success message', async () => {

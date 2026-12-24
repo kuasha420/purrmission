@@ -55,7 +55,7 @@ export const twoFaCommand = new SlashCommandBuilder()
   .addSubcommand((subcommand) =>
     subcommand
       .setName('get')
-      .setDescription('Get a TOTP code for one of your accounts')
+      .setDescription('Receive a TOTP code (or backup key) via DM')
       .addStringOption((option) =>
         option
           .setName('account')

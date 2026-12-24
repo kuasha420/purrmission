@@ -1,8 +1,17 @@
-import { ChatInputCommandInteraction, Colors } from 'discord.js';
+import type { ChatInputCommandInteraction } from 'discord.js';
 import type { Services } from '../../domain/services.js';
 import { logger } from '../../logging/logger.js';
 import type { ApprovalDecision, ApprovalRequest } from '../../domain/models.js';
 import { createDiscordPrincipal } from '../../domain/principal.js';
+import {
+  embedReply,
+  errorEmbed,
+  formatStatusBadge,
+  inlineCode,
+  successEmbed,
+  warningEmbed,
+} from '../ui/format.js';
+import { buildResolvedApprovalUpdate } from '../ui/approvalCard.js';
 
 /**
  * Handle approval/denial decision commands.
@@ -15,8 +24,7 @@ export async function handleDecisionCommand(
 ): Promise<void> {
   const requestId = interaction.options.getString('request-id', true);
   const userId = interaction.user.id;
-  const actionPastTense = decision === 'APPROVE' ? 'APPROVED' : 'DENIED';
-  const icon = decision === 'APPROVE' ? '✅' : '🚫'; // correction: DENY usually 🚫 or ❌
+  const isApprove = decision === 'APPROVE';
 
   try {
     const principal = createDiscordPrincipal(userId, interaction.id);
@@ -30,15 +38,28 @@ export async function handleDecisionCommand(
     );
 
     if (result.success) {
-      await interaction.reply({
-        content: `${icon} Request ${actionPastTense}.\nRequest ID: ${requestId}`,
-        ephemeral: true,
-      });
+      const embed = isApprove
+        ? successEmbed('✅ Request Approved', undefined, {
+            fields: [
+              { name: 'Status', value: formatStatusBadge('APPROVED'), inline: true },
+              { name: 'Request ID', value: inlineCode(requestId), inline: true },
+            ],
+            timestamp: true,
+          })
+        : warningEmbed('🚫 Request Denied', undefined, {
+            fields: [
+              { name: 'Status', value: formatStatusBadge('DENIED'), inline: true },
+              { name: 'Request ID', value: inlineCode(requestId), inline: true },
+            ],
+            timestamp: true,
+          });
+
+      await interaction.reply(embedReply(embed, { ephemeral: true }));
 
       // Update original message
       const request = await services.ports.getApprovalRequest(principal, requestId, interaction.id);
       if (request) {
-        await updateDiscordMessage(interaction, request, decision, userId, actionPastTense);
+        await updateDiscordMessage(interaction, request, decision, userId);
       }
     } else {
       logger.warn(`Failed to ${decision.toLowerCase()} request via DomainPorts`, {
@@ -47,10 +68,15 @@ export async function handleDecisionCommand(
         userId,
         error: result.error,
       });
-      await interaction.reply({
-        content: `❌ Failed to ${decision.toLowerCase()} request.`,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          errorEmbed(
+            `❌ Failed to ${isApprove ? 'Approve' : 'Deny'} Request`,
+            `Failed to ${decision.toLowerCase()} request.`
+          ),
+          { ephemeral: true }
+        )
+      );
     }
   } catch (error) {
     logger.error(`Error executing ${decision.toLowerCase()} command`, {
@@ -59,8 +85,13 @@ export async function handleDecisionCommand(
       userId,
     });
 
-    const errorMessage = `An unexpected error occurred while processing your ${decision.toLowerCase()}.`;
-    const replyOptions = { content: errorMessage, ephemeral: true };
+    const replyOptions = embedReply(
+      errorEmbed(
+        '❌ Decision Failed',
+        `An unexpected error occurred while processing your ${decision.toLowerCase()}.`
+      ),
+      { ephemeral: true }
+    );
 
     try {
       if (interaction.replied || interaction.deferred) {
@@ -75,14 +106,13 @@ export async function handleDecisionCommand(
 }
 
 /**
- * Updates the original Discord request message with the decision.
+ * Updates the original Discord request message with the decision using the shared approval card builder.
  */
 async function updateDiscordMessage(
   interaction: ChatInputCommandInteraction,
   request: ApprovalRequest,
   decision: ApprovalDecision,
-  userId: string,
-  actionPastTense: string
+  userId: string
 ): Promise<void> {
   if (!request.discordChannelId || !request.discordMessageId) {
     return;
@@ -99,33 +129,14 @@ async function updateDiscordMessage(
     }
 
     const message = await channel.messages.fetch(request.discordMessageId);
+    const updatePayload = buildResolvedApprovalUpdate(
+      message.embeds[0],
+      decision,
+      userId,
+      request.id
+    );
 
-    const embedData = message.embeds[0]?.data;
-
-    if (!embedData) {
-      logger.warn('Original message has no embeds to update.', {
-        requestId: request.id,
-        messageId: message.id,
-      });
-      // Fallback: just update content and remove buttons
-      await message.edit({
-        content: `**Request ${actionPastTense}** by <@${userId}>`,
-        components: [],
-      });
-      return;
-    }
-
-    const newEmbed = {
-      ...embedData,
-      title: `${embedData.title || 'Approval Request'} [${actionPastTense}]`,
-      color: decision === 'APPROVE' ? Colors.Green : Colors.Red,
-    };
-
-    await message.edit({
-      content: `**Request ${actionPastTense}** by <@${userId}>`,
-      embeds: [newEmbed],
-      components: [],
-    });
+    await message.edit(updatePayload);
   } catch (err) {
     logger.error('Failed to update original discord message', { err, requestId: request.id });
   }

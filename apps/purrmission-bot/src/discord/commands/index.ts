@@ -21,13 +21,14 @@ import {
 } from './guardian.js';
 import { accessCommand, handleAccessCommand, handleAccessAutocomplete } from './access.js';
 import { authCommand, handleAuthCommand } from './auth.js';
-import { projectCommand, handleProjectCommand } from './project.js';
+import { projectCommand, handleProjectCommand, handleProjectAutocomplete } from './project.js';
 import {
   checkDmConnectivityCommand,
   handleCheckDmConnectivityCommand,
 } from './checkDmConnectivity.js';
 import type { CommandContext } from './context.js';
 import { logger } from '../../logging/logger.js';
+import { embedReply, errorEmbed, inlineCode } from '../ui/format.js';
 
 /**
  * All slash command definitions for registration.
@@ -84,10 +85,14 @@ export async function handleSlashCommand(
 
     default:
       logger.warn('Unknown command received', { commandName });
-      await interaction.reply({
-        content: `Unknown command: ${commandName}`,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          errorEmbed('❌ Unknown Command', `Unknown command: ${inlineCode(commandName)}`),
+          {
+            ephemeral: true,
+          }
+        )
+      );
   }
 }
 
@@ -117,6 +122,9 @@ export async function handleAutocomplete(
     case 'access':
       await handleAccessAutocomplete(interaction, context);
       break;
-    // /auth and /project have no autocomplete
+    case 'project':
+      await handleProjectAutocomplete(interaction, context);
+      break;
+    // /auth and /check-dm-connectivity have no autocomplete
   }
 }

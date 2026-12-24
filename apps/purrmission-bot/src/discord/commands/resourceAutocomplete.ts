@@ -1,8 +1,7 @@
 import type { AutocompleteInteraction } from 'discord.js';
 import type { CommandContext } from './context.js';
 import { getValidGuardianAssignmentsForUser } from '../../domain/policy.js';
-
-const MAX_AUTOCOMPLETE_RESULTS = 25;
+import { DISCORD_LIMITS, truncate } from '../ui/format.js';
 
 export async function handleResourceIdAutocomplete(
   interaction: AutocompleteInteraction,
@@ -27,6 +26,11 @@ export async function handleResourceIdAutocomplete(
   const resourceIds = [...new Set(validAssignments.map((a) => a.resourceId))];
   const resources = await context.repositories.resources.findMetadataManyByIds(resourceIds);
 
+  const nameCounts = new Map<string, number>();
+  for (const resource of resources) {
+    nameCounts.set(resource.name, (nameCounts.get(resource.name) ?? 0) + 1);
+  }
+
   const filteredResources = query
     ? resources.filter(
         (resource) =>
@@ -35,10 +39,14 @@ export async function handleResourceIdAutocomplete(
     : resources;
 
   await interaction.respond(
-    filteredResources.slice(0, MAX_AUTOCOMPLETE_RESULTS).map((resource) => ({
-      name: resource.name,
-      value: resource.id,
-    }))
+    filteredResources.slice(0, DISCORD_LIMITS.AUTOCOMPLETE_CHOICES).map((resource) => {
+      const isDuplicate = (nameCounts.get(resource.name) ?? 0) > 1;
+      const label = isDuplicate ? `${resource.name} (${resource.id.slice(0, 8)})` : resource.name;
+      return {
+        name: truncate(label, DISCORD_LIMITS.AUTOCOMPLETE_NAME),
+        value: resource.id,
+      };
+    })
   );
 
   return true;

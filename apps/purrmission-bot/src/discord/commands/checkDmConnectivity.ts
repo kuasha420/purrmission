@@ -7,6 +7,7 @@
 
 import { SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
 import { logger } from '../../logging/logger.js';
+import { errorEmbed, successEmbed } from '../ui/format.js';
 
 export const checkDmConnectivityCommand = new SlashCommandBuilder()
   .setName('check-dm-connectivity')
@@ -28,17 +29,22 @@ export async function handleCheckDmConnectivityCommand(
   try {
     const dm = await interaction.user.createDM();
     await dm.send({
-      content: [
-        '🐾 **Purrmission DM Connectivity Test**',
-        '',
-        '✅ Successfully received direct message!',
-        'You are all set to receive approval notifications and OTP codes.',
-      ].join('\n'),
+      embeds: [
+        successEmbed(
+          '🐾 Purrmission DM Connectivity Test',
+          '✅ Direct messages are working! You are ready to receive approval cards, 2FA codes, and secret reveals.',
+          { timestamp: true }
+        ),
+      ],
     });
 
     await interaction.editReply({
-      content:
-        '✅ **DM Connectivity Test Succeeded!** A test direct message has been sent to you. Please check your DMs.',
+      embeds: [
+        successEmbed(
+          '✅ DM Connectivity Test Succeeded',
+          'Check your Direct Messages for the test card.'
+        ),
+      ],
     });
   } catch (error) {
     logger.warn('Failed to send test DM to user', {
@@ -47,14 +53,25 @@ export async function handleCheckDmConnectivityCommand(
     });
 
     await interaction.editReply({
-      content: [
-        '❌ **DM Connectivity Test Failed!**',
-        '',
-        'I was unable to send you a direct message. Please check your Discord settings:',
-        '1. Go to **User Settings** -> **Privacy & Safety**.',
-        '2. Enable **"Allow direct messages from server members"** for this server.',
-        "3. Make sure you haven't blocked the bot.",
-      ].join('\n'),
+      embeds: [
+        errorEmbed(
+          '❌ DM Connectivity Test Failed',
+          'I was unable to send you a direct message. Please check your Discord settings:',
+          {
+            fields: [
+              {
+                name: 'Troubleshooting Steps',
+                value: [
+                  '1. Go to **User Settings** → **Privacy & Safety**.',
+                  '2. Enable **"Allow direct messages from server members"** for this server.',
+                  "3. Make sure you haven't blocked the bot.",
+                ].join('\n'),
+                inline: false,
+              },
+            ],
+          }
+        ),
+      ],
     });
   }
 }

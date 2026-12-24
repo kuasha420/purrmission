@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, mock, test } from 'node:test';
-import { createMockChatInputInteraction } from '../../test/discordMock.js';
+import { createMockChatInputInteraction, extractDiscordText } from '../../test/discordMock.js';
 import { authCommand, handleAuthLogin } from './auth.js';
 import type { CommandContext } from './context.js';
 
-function replyContent(payload: unknown): string {
-  if (typeof payload === 'string') return payload;
-  if (payload && typeof payload === 'object' && 'content' in payload) {
-    return String((payload as { content?: unknown }).content ?? '');
-  }
-  return '';
-}
+const replyContent = extractDiscordText;
 
 describe('/auth command definition', () => {
   test('accepts the full 64-bit device-flow user code', () => {
@@ -49,7 +43,8 @@ describe('Discord Command: handleAuthLogin', () => {
       'user-123',
     ]);
     assert.equal(handle.replyCalls.length, 1);
-    assert.match(replyContent(handle.replyCalls[0]), /Successfully authenticated/);
+    assert.match(replyContent(handle.replyCalls[0]), /CLI Session Approved/);
+    assert.match(replyContent(handle.replyCalls[0]), /<@user-123>/);
   });
 
   test('replies with error when session is not approved', async () => {
@@ -64,7 +59,8 @@ describe('Discord Command: handleAuthLogin', () => {
     );
 
     assert.equal(handle.replyCalls.length, 1);
-    assert.match(replyContent(handle.replyCalls[0]), /Failed to approve session/);
+    assert.match(replyContent(handle.replyCalls[0]), /Login Approval Failed/);
+    assert.match(replyContent(handle.replyCalls[0]), /pawthy login/);
   });
 
   test('handles internal errors gracefully', async () => {

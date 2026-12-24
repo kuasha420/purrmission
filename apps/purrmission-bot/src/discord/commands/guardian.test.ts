@@ -1,16 +1,14 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMockChatInputInteraction, createMockUser } from '../../test/discordMock.js';
+import {
+  createMockChatInputInteraction,
+  createMockUser,
+  extractDiscordText,
+} from '../../test/discordMock.js';
 import type { CommandContext } from './context.js';
 import { handleGuardianCommand } from './guardian.js';
 
-function replyContent(payload: unknown): string {
-  if (typeof payload === 'string') return payload;
-  if (payload && typeof payload === 'object' && 'content' in payload) {
-    return String((payload as { content?: unknown }).content ?? '');
-  }
-  return '';
-}
+const replyContent = extractDiscordText;
 
 describe('handleGuardianCommand', () => {
   let mockContext: CommandContext;
@@ -74,7 +72,7 @@ describe('handleGuardianCommand', () => {
     assert.deepEqual(addGuardianCalls, [
       { resourceId: 'res-123', userId: 'target-user-id', actorId: 'caller-id' },
     ]);
-    assert.match(replyContent(add.replyCalls[0]), /Guardian added successfully/);
+    assert.match(replyContent(add.replyCalls[0]), /Guardian Added/);
 
     const remove = makeInteraction({ subcommand: 'remove' });
     await handleGuardianCommand(remove.interaction, mockContext);
@@ -86,7 +84,12 @@ describe('handleGuardianCommand', () => {
     const list = makeInteraction({ subcommand: 'list' });
     await handleGuardianCommand(list.interaction, mockContext);
     assert.deepEqual(listGuardiansCalls, [{ resourceId: 'res-123', actorId: 'caller-id' }]);
-    assert.match(replyContent(list.replyCalls[0]), /Guardians for/);
+    assert.match(replyContent(list.replyCalls[0]), /Resource Guardians/);
+    assert.match(replyContent(list.replyCalls[0]), /👑 Owner/);
+    assert.match(replyContent(list.replyCalls[0]), /🛡️ Guardian/);
+    const listReply = list.replyCalls[0];
+    assert.ok(typeof listReply === 'object');
+    assert.deepEqual(listReply.allowedMentions, { users: [] });
   });
 
   it('routes /purrmission guardian remove and list', async () => {
@@ -106,7 +109,7 @@ describe('handleGuardianCommand', () => {
     });
     await handleGuardianCommand(list.interaction, mockContext);
     assert.equal(listGuardiansCalls.length, 1);
-    assert.match(replyContent(list.replyCalls[0]), /Guardians for/);
+    assert.match(replyContent(list.replyCalls[0]), /Resource Guardians/);
   });
 
   it('shows error for unknown guardian subcommand', async () => {

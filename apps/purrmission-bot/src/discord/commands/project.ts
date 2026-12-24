@@ -6,6 +6,7 @@
 
 import {
   SlashCommandBuilder,
+  type AutocompleteInteraction,
   type ChatInputCommandInteraction,
   type SlashCommandSubcommandGroupBuilder,
 } from 'discord.js';
@@ -16,6 +17,17 @@ import { ProjectMemberRole } from '../../domain/models.js';
 import { createDiscordPrincipal } from '../../domain/principal.js';
 import type { Services } from '../../domain/services.js';
 import { ForbiddenError, NotFoundError } from '../../domain/ports.js';
+import {
+  DISCORD_LIMITS,
+  embedReply,
+  errorEmbed,
+  formatDomainErrorEmbed,
+  formatRoleBadge,
+  infoEmbed,
+  inlineCode,
+  successEmbed,
+  truncate,
+} from '../ui/format.js';
 
 export const projectCommand = new SlashCommandBuilder()
   .setName('project')
@@ -29,7 +41,11 @@ export const projectCommand = new SlashCommandBuilder()
           .setName('add')
           .setDescription('Add a member to a project')
           .addStringOption((option) =>
-            option.setName('project_id').setDescription('The ID of the project').setRequired(true)
+            option
+              .setName('project_id')
+              .setDescription('Select a project (autocomplete supported)')
+              .setRequired(true)
+              .setAutocomplete(true)
           )
           .addUserOption((option) =>
             option.setName('user').setDescription('The user to add').setRequired(true)
@@ -49,7 +65,11 @@ export const projectCommand = new SlashCommandBuilder()
           .setName('remove')
           .setDescription('Remove a member from a project')
           .addStringOption((option) =>
-            option.setName('project_id').setDescription('The ID of the project').setRequired(true)
+            option
+              .setName('project_id')
+              .setDescription('Select a project (autocomplete supported)')
+              .setRequired(true)
+              .setAutocomplete(true)
           )
           .addUserOption((option) =>
             option.setName('user').setDescription('The user to remove').setRequired(true)
@@ -60,10 +80,60 @@ export const projectCommand = new SlashCommandBuilder()
           .setName('list')
           .setDescription('List all members of a project')
           .addStringOption((option) =>
-            option.setName('project_id').setDescription('The ID of the project').setRequired(true)
+            option
+              .setName('project_id')
+              .setDescription('Select a project (autocomplete supported)')
+              .setRequired(true)
+              .setAutocomplete(true)
           )
       )
   );
+
+/**
+ * Handle /project autocomplete (`project_id` via visibility-filtered `DomainPorts.listProjects`).
+ */
+export async function handleProjectAutocomplete(
+  interaction: AutocompleteInteraction,
+  context: CommandContext
+): Promise<void> {
+  const focusedOption = interaction.options.getFocused(true);
+  if (focusedOption.name !== 'project_id') {
+    await interaction.respond([]);
+    return;
+  }
+
+  const subcommand = interaction.options.getSubcommand(false);
+  const query = String(focusedOption.value).trim().toLowerCase();
+  const userId = interaction.user.id;
+  const principal = createDiscordPrincipal(userId, interaction.id);
+
+  try {
+    const projects = await context.services.ports.listProjects(principal, interaction.id);
+    const scopedProjects =
+      subcommand === 'add' || subcommand === 'remove'
+        ? projects.filter((p) => p.ownerId === userId)
+        : projects;
+
+    const filtered = query
+      ? scopedProjects.filter(
+          (p) => p.name.toLowerCase().includes(query) || p.id.toLowerCase().includes(query)
+        )
+      : scopedProjects;
+
+    await interaction.respond(
+      filtered.slice(0, DISCORD_LIMITS.AUTOCOMPLETE_CHOICES).map((p) => ({
+        name: truncate(`${p.name} (${p.id.slice(0, 8)})`, DISCORD_LIMITS.AUTOCOMPLETE_NAME),
+        value: p.id,
+      }))
+    );
+  } catch (error) {
+    logger.warn('Failed to autocomplete projects', {
+      userId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    await interaction.respond([]);
+  }
+}
 
 /**
  * Handle /project subcommands.
@@ -88,17 +158,27 @@ export async function handleProjectCommand(
           await handleListMembers(interaction, context.services);
           return;
         default:
-          await interaction.reply({
-            content: `Unknown project member subcommand: ${subcommand}`,
-            ephemeral: true,
-          });
+          await interaction.reply(
+            embedReply(
+              errorEmbed(
+                '❌ Unknown Subcommand',
+                `Unknown project member subcommand: ${inlineCode(subcommand)}`
+              ),
+              { ephemeral: true }
+            )
+          );
           return;
       }
     default:
-      await interaction.reply({
-        content: `Unknown subcommand group: ${subcommandGroup}`,
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          errorEmbed(
+            '❌ Unknown Subcommand Group',
+            `Unknown subcommand group: ${inlineCode(String(subcommandGroup))}`
+          ),
+          { ephemeral: true }
+        )
+      );
   }
 }
 
@@ -121,7 +201,9 @@ export async function handleAddMember(
   try {
     const project = await services.ports.getProject(principal, projectId, interaction.id);
     if (!project) {
-      await interaction.editReply(`❌ Project not found: \`${projectId}\``);
+      await interaction.editReply({
+        embeds: [errorEmbed('❌ Project Not Found', `Project not found: ${inlineCode(projectId)}`)],
+      });
       return;
     }
 
@@ -135,21 +217,46 @@ export async function handleAddMember(
       interaction.id
     );
 
-    await interaction.editReply(
-      `✅ Added <@${targetUser.id}> as a **${role}** to project **${project.name}**.`
-    );
+    await interaction.editReply({
+      embeds: [
+        successEmbed('✅ Project Member Added', undefined, {
+          fields: [
+            {
+              name: 'Project',
+              value: `**${project.name}**\n${inlineCode(projectId)}`,
+              inline: true,
+            },
+            { name: 'Member', value: `<@${targetUser.id}>`, inline: true },
+            { name: 'Role', value: formatRoleBadge(role), inline: true },
+          ],
+          timestamp: true,
+        }),
+      ],
+    });
     logger.info('Added project member', { projectId, targetUserId: targetUser.id, role, actorId });
   } catch (error) {
     if (error instanceof ForbiddenError) {
-      await interaction.editReply('❌ You must be the project owner to add members.');
+      await interaction.editReply({
+        embeds: [errorEmbed('❌ Access Denied', 'You must be the project owner to add members.')],
+      });
       return;
     }
     if (error instanceof NotFoundError) {
-      await interaction.editReply(`❌ Project not found: \`${projectId}\``);
+      await interaction.editReply({
+        embeds: [errorEmbed('❌ Project Not Found', `Project not found: ${inlineCode(projectId)}`)],
+      });
       return;
     }
     logger.error('Failed to add project member', { error });
-    await interaction.editReply('❌ An error occurred while adding the member.');
+    await interaction.editReply({
+      embeds: [
+        formatDomainErrorEmbed(
+          error,
+          '❌ Failed to Add Member',
+          'An error occurred while adding the member.'
+        ),
+      ],
+    });
   }
 }
 
@@ -170,25 +277,55 @@ export async function handleRemoveMember(
   try {
     const project = await services.ports.getProject(principal, projectId, interaction.id);
     if (!project) {
-      await interaction.editReply(`❌ Project not found: \`${projectId}\``);
+      await interaction.editReply({
+        embeds: [errorEmbed('❌ Project Not Found', `Project not found: ${inlineCode(projectId)}`)],
+      });
       return;
     }
 
     await services.ports.removeProjectMember(principal, projectId, targetUser.id, interaction.id);
 
-    await interaction.editReply(`✅ Removed <@${targetUser.id}> from project **${project.name}**.`);
+    await interaction.editReply({
+      embeds: [
+        successEmbed('✅ Project Member Removed', undefined, {
+          fields: [
+            {
+              name: 'Project',
+              value: `**${project.name}**\n${inlineCode(projectId)}`,
+              inline: true,
+            },
+            { name: 'Member', value: `<@${targetUser.id}>`, inline: true },
+          ],
+          timestamp: true,
+        }),
+      ],
+    });
     logger.info('Removed project member', { projectId, targetUserId: targetUser.id, actorId });
   } catch (error) {
     if (error instanceof ForbiddenError) {
-      await interaction.editReply('❌ You must be the project owner to remove members.');
+      await interaction.editReply({
+        embeds: [
+          errorEmbed('❌ Access Denied', 'You must be the project owner to remove members.'),
+        ],
+      });
       return;
     }
     if (error instanceof NotFoundError) {
-      await interaction.editReply(`❌ Project not found: \`${projectId}\``);
+      await interaction.editReply({
+        embeds: [errorEmbed('❌ Project Not Found', `Project not found: ${inlineCode(projectId)}`)],
+      });
       return;
     }
     logger.error('Failed to remove project member', { error });
-    await interaction.editReply('❌ An error occurred while removing the member.');
+    await interaction.editReply({
+      embeds: [
+        formatDomainErrorEmbed(
+          error,
+          '❌ Failed to Remove Member',
+          'An error occurred while removing the member.'
+        ),
+      ],
+    });
   }
 }
 
@@ -208,35 +345,66 @@ export async function handleListMembers(
   try {
     const project = await services.ports.getProject(principal, projectId, interaction.id);
     if (!project) {
-      await interaction.editReply(`❌ Project not found: \`${projectId}\``);
+      await interaction.editReply({
+        embeds: [errorEmbed('❌ Project Not Found', `Project not found: ${inlineCode(projectId)}`)],
+      });
       return;
     }
 
     const members = await services.ports.listProjectMembers(principal, projectId, interaction.id);
 
     if (members.length === 0) {
-      await interaction.editReply(`Project **${project.name}** has no members.`);
+      await interaction.editReply({
+        embeds: [
+          infoEmbed(`👥 Members — ${project.name}`, `Project **${project.name}** has no members.`, {
+            fields: [{ name: 'Project ID', value: inlineCode(projectId), inline: true }],
+            footer: 'Use /project member add to invite members',
+          }),
+        ],
+      });
       return;
     }
 
     const memberList = members
-      .map((m: { userId: string; role: ProjectMemberRole }) => `- <@${m.userId}> (${m.role})`)
+      .map(
+        (m: { userId: string; role: ProjectMemberRole }) =>
+          `• <@${m.userId}> — ${formatRoleBadge(m.role)}`
+      )
       .join('\n');
 
     await interaction.editReply({
-      content: `**Members of ${project.name}:**\n${memberList}`,
+      embeds: [
+        infoEmbed(`👥 Members — ${project.name}`, memberList, {
+          fields: [{ name: 'Project ID', value: inlineCode(projectId), inline: true }],
+          footer: `${members.length} member${members.length === 1 ? '' : 's'}`,
+        }),
+      ],
       allowedMentions: { users: [] },
     });
   } catch (error) {
     if (error instanceof ForbiddenError) {
-      await interaction.editReply('❌ You do not have access to view members of this project.');
+      await interaction.editReply({
+        embeds: [
+          errorEmbed('❌ Access Denied', 'You do not have access to view members of this project.'),
+        ],
+      });
       return;
     }
     if (error instanceof NotFoundError) {
-      await interaction.editReply(`❌ Project not found: \`${projectId}\``);
+      await interaction.editReply({
+        embeds: [errorEmbed('❌ Project Not Found', `Project not found: ${inlineCode(projectId)}`)],
+      });
       return;
     }
     logger.error('Failed to list project members', { error });
-    await interaction.editReply('❌ An error occurred while listing members.');
+    await interaction.editReply({
+      embeds: [
+        formatDomainErrorEmbed(
+          error,
+          '❌ Failed to List Members',
+          'An error occurred while listing members.'
+        ),
+      ],
+    });
   }
 }

@@ -3,6 +3,13 @@ import type { CommandContext } from '../../context.js';
 import { logger } from '../../../../logging/logger.js';
 import { createTOTPAccountFromSecret, createTOTPAccountFromUri } from '../../../../domain/totp.js';
 import { createDiscordPrincipal } from '../../../../domain/principal.js';
+import {
+  embedReply,
+  errorEmbed,
+  inlineCode,
+  successEmbed,
+  warningEmbed,
+} from '../../../ui/format.js';
 
 export async function handleAdd2FA(
   interaction: ChatInputCommandInteraction,
@@ -13,20 +20,26 @@ export async function handleAdd2FA(
   const uri = interaction.options.getString('uri', false) ?? undefined;
   const secret = interaction.options.getString('secret', false) ?? undefined;
   const issuer = interaction.options.getString('issuer', false) ?? undefined;
-  // const qrAttachment = interaction.options.getAttachment('qr', false) ?? undefined;
 
   const ownerDiscordUserId = interaction.user.id;
   const principal = createDiscordPrincipal(ownerDiscordUserId, interaction.id);
 
   try {
-    let createdAccountSummary: string;
+    let createdAccountName: string;
+    let createdIssuer: string | undefined;
+    let modeLabel: string;
 
     if (mode === 'uri') {
       if (!uri) {
-        await interaction.reply({
-          content: '❌ You selected mode `uri` but did not provide a `uri` value.',
-          ephemeral: true,
-        });
+        await interaction.reply(
+          embedReply(
+            errorEmbed(
+              '❌ Missing URI',
+              `You selected mode ${inlineCode('uri')} but did not provide a ${inlineCode('uri')} value (expected ${inlineCode('otpauth://totp/...')}).`
+            ),
+            { ephemeral: true }
+          )
+        );
         return;
       }
 
@@ -39,51 +52,78 @@ export async function handleAdd2FA(
       }
 
       const created = await context.services.resource.createTOTPAccount(accountData, principal);
-      createdAccountSummary = `Account **${created.accountName}** added via URI mode.`;
+      createdAccountName = created.accountName;
+      createdIssuer = created.issuer;
+      modeLabel = 'URI';
     } else if (mode === 'secret') {
       if (!secret) {
-        await interaction.reply({
-          content: '❌ You selected mode `secret` but did not provide a `secret` value.',
-          ephemeral: true,
-        });
+        await interaction.reply(
+          embedReply(
+            errorEmbed(
+              '❌ Missing Secret',
+              `You selected mode ${inlineCode('secret')} but did not provide a ${inlineCode('secret')} value (Base32 characters ${inlineCode('A-Z, 2-7')}).`
+            ),
+            { ephemeral: true }
+          )
+        );
         return;
       }
 
       const accountData = createTOTPAccountFromSecret(ownerDiscordUserId, account, secret, issuer);
       const created = await context.services.resource.createTOTPAccount(accountData, principal);
-      createdAccountSummary = `Account **${created.accountName}** added via Secret mode.`;
+      createdAccountName = created.accountName;
+      createdIssuer = created.issuer;
+      modeLabel = 'Secret';
     } else if (mode === 'qr') {
       // QR mode stub for now
-      await interaction.reply({
-        content: '📷 QR mode is not implemented yet. Please use `uri` or `secret` mode for now.',
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          warningEmbed(
+            '📷 QR Mode Not Yet Available',
+            `QR code parsing is not implemented yet. Please use ${inlineCode('uri')} or ${inlineCode('secret')} mode for now.`
+          ),
+          { ephemeral: true }
+        )
+      );
       return;
     } else {
-      await interaction.reply({
-        content: '❌ Unsupported mode. Please choose `uri`, `secret`, or `qr`.',
-        ephemeral: true,
-      });
+      await interaction.reply(
+        embedReply(
+          errorEmbed(
+            '❌ Unsupported Mode',
+            `Please choose ${inlineCode('uri')}, ${inlineCode('secret')}, or ${inlineCode('qr')}.`
+          ),
+          { ephemeral: true }
+        )
+      );
       return;
     }
 
-    await interaction.reply({
-      content: [
-        '✅ 2FA account added successfully.',
-        '',
-        createdAccountSummary,
-        '🔒 This account is **personal**.',
-        '',
-        '_Note: You can now retrieve codes using `/2fa get`._',
-      ].join('\n'),
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        successEmbed('✅ 2FA Account Added', undefined, {
+          fields: [
+            { name: 'Account', value: `**${createdAccountName}**`, inline: true },
+            { name: 'Mode', value: modeLabel, inline: true },
+            { name: 'Scope', value: '🔒 Personal', inline: true },
+            ...(createdIssuer ? [{ name: 'Issuer', value: createdIssuer, inline: true }] : []),
+          ],
+          footer: 'Retrieve codes anytime with /2fa get',
+          timestamp: true,
+        }),
+        { ephemeral: true }
+      )
+    );
   } catch (error) {
     logger.error('Failed to add 2FA account', { error });
-    await interaction.reply({
-      content:
-        '❌ Failed to add 2FA account. Please check your input (otpauth URI or secret) and try again.',
-      ephemeral: true,
-    });
+    await interaction.reply(
+      embedReply(
+        errorEmbed(
+          '❌ Failed to Add 2FA Account',
+          `Please check your input format:\n• **URI mode:** ${inlineCode('otpauth://totp/...')}\n• **Secret mode:** Base32 characters (${inlineCode('A-Z, 2-7')})`
+        ),
+        { ephemeral: true }
+      )
+    );
   }
 }
