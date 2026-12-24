@@ -17,6 +17,7 @@ import type { Services } from '../../domain/services.js';
 import { rateLimiter as defaultRateLimiter, type RateLimiter } from '../../infra/rateLimit.js';
 import { logger } from '../../logging/logger.js';
 import { extractPrincipal, type AuthenticateHook } from '../auth.js';
+import { API_CONTENT_SECURITY_POLICY, buildBaselineSecurityHeaders } from '../security-headers.js';
 
 export const DEFAULT_SSE_KEEPALIVE_INTERVAL_MS = 15_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -71,32 +72,12 @@ function writeSseHeaders(reply: FastifyReply): void {
   headers['cache-control'] = 'no-store';
   headers['connection'] = 'keep-alive';
   headers['x-accel-buffering'] = 'no';
-  headers['x-content-type-options'] = 'nosniff';
-  headers['referrer-policy'] = 'no-referrer';
-  headers['content-security-policy'] = "default-src 'none'; frame-ancestors 'none'";
-
-  const existingVary = reply.getHeader('vary');
-  const varyTokens = new Set<string>();
-  if (typeof existingVary === 'string') {
-    for (const token of existingVary.split(',')) {
-      const trimmed = token.trim();
-      if (trimmed) varyTokens.add(trimmed);
-    }
-  } else if (Array.isArray(existingVary)) {
-    for (const item of existingVary) {
-      for (const token of String(item).split(',')) {
-        const trimmed = token.trim();
-        if (trimmed) varyTokens.add(trimmed);
-      }
-    }
-  }
-  varyTokens.add('Cookie');
-  varyTokens.add('Authorization');
-  headers['vary'] = Array.from(varyTokens).join(', ');
-
-  if (process.env.NODE_ENV === 'production') {
-    headers['strict-transport-security'] = 'max-age=31536000; includeSubDomains';
-  }
+  Object.assign(
+    headers,
+    buildBaselineSecurityHeaders(reply.getHeader('vary'), {
+      contentSecurityPolicy: API_CONTENT_SECURITY_POLICY,
+    })
+  );
 
   reply.hijack();
   reply.raw.writeHead(200, headers);

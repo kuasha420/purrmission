@@ -43,6 +43,7 @@ coverage/
 /generated/prisma
 
 # SQLite
+data/
 *.db
 *.db-journal
 *.db-wal

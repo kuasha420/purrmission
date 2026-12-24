@@ -35,14 +35,17 @@ import { registerResourceRoutes } from './routes/resources.routes.js';
 import { registerStreamRoutes } from './routes/stream.routes.js';
 import { registerTotpRoutes } from './routes/totp.routes.js';
 import { registerWebAuthRoutes } from './routes/web-auth.routes.js';
+import {
+  API_CONTENT_SECURITY_POLICY,
+  applyBaselineSecurityHeaders,
+  SPA_CONTENT_SECURITY_POLICY,
+} from './security-headers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_WEB_DIST_DIR = path.resolve(__dirname, '../../../purrmission-web/dist');
 
-const API_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'";
-export const SPA_CONTENT_SECURITY_POLICY =
-  "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://cdn.discordapp.com; connect-src 'self'; script-src 'self'; frame-ancestors 'none'";
+export { SPA_CONTENT_SECURITY_POLICY };
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -161,37 +164,12 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
 
   // Baseline security headers & cache-variance controls (KB §7.5)
   server.addHook('onSend', async (request, reply, payload) => {
-    reply.header('X-Content-Type-Options', 'nosniff');
-    reply.header('Referrer-Policy', 'no-referrer');
-    if (!reply.getHeader('content-security-policy')) {
-      reply.header(
-        'Content-Security-Policy',
-        isApiOrHealthPath(request.url) ? API_CONTENT_SECURITY_POLICY : SPA_CONTENT_SECURITY_POLICY
-      );
-    }
-
-    const existingVary = reply.getHeader('vary');
-    const varyTokens = new Set<string>();
-    if (typeof existingVary === 'string') {
-      for (const token of existingVary.split(',')) {
-        const trimmed = token.trim();
-        if (trimmed) varyTokens.add(trimmed);
-      }
-    } else if (Array.isArray(existingVary)) {
-      for (const item of existingVary) {
-        for (const token of String(item).split(',')) {
-          const trimmed = token.trim();
-          if (trimmed) varyTokens.add(trimmed);
-        }
-      }
-    }
-    varyTokens.add('Cookie');
-    varyTokens.add('Authorization');
-    reply.header('Vary', Array.from(varyTokens).join(', '));
-
-    if (process.env.NODE_ENV === 'production') {
-      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-    }
+    applyBaselineSecurityHeaders(reply, {
+      contentSecurityPolicy: isApiOrHealthPath(request.url)
+        ? API_CONTENT_SECURITY_POLICY
+        : SPA_CONTENT_SECURITY_POLICY,
+      preserveExistingCsp: true,
+    });
 
     return payload;
   });

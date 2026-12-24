@@ -1,4 +1,5 @@
 import { ResourceCredentialService } from './resource-credential.service.js';
+import { ResourceGuardianService } from './resource-guardian.service.js';
 import { SecretService } from './secret.service.js';
 import { TotpService } from './totp.service.js';
 import type { ServiceDependencies } from './types.js';
@@ -24,8 +25,7 @@ import type {
 import { logger } from '../../logging/logger.js';
 import { AuditService } from '../audit.js';
 import { ConflictError, ForbiddenError, NotFoundError } from '../errors.js';
-import { getEffectiveGuardians, hasCapability } from '../policy.js';
-import { createDiscordPrincipal } from '../principal.js';
+import { hasCapability } from '../policy.js';
 import { computeKeyedDigestRecord } from '../crypto.js';
 import { correlationStorage } from '../../logging/correlationContext.js';
 
@@ -36,6 +36,7 @@ export class ResourceService {
   readonly deps: ServiceDependencies;
   private readonly audit: AuditService;
   private readonly credentials: ResourceCredentialService;
+  private readonly guardians: ResourceGuardianService;
   private readonly totp: TotpService;
   private readonly secrets: SecretService;
 
@@ -44,6 +45,7 @@ export class ResourceService {
     this.deps = deps;
     this.audit = deps.audit;
     this.credentials = new ResourceCredentialService(deps);
+    this.guardians = new ResourceGuardianService(deps);
     this.totp = new TotpService(deps);
     this.secrets = new SecretService(deps);
   }
@@ -186,7 +188,7 @@ export class ResourceService {
    * Find a specific explicit Guardian row for a resource and user.
    */
   async getGuardianAssignment(resourceId: string, discordUserId: string): Promise<Guardian | null> {
-    return this.deps.repositories.guardians.findByResourceAndUser(resourceId, discordUserId);
+    return this.guardians.getGuardianAssignment(resourceId, discordUserId);
   }
 
   /**
@@ -197,63 +199,7 @@ export class ResourceService {
     discordUserId: string,
     principal: Principal
   ): Promise<Guardian> {
-    const { repositories } = this.deps;
-    const resource = await repositories.resources.findMetadataById(resourceId);
-    if (!resource) {
-      throw new NotFoundError('Resource not found');
-    }
-    const decision = await hasCapability(repositories, principal, 'guardian.manage', {
-      resourceId,
-    });
-    if (!decision.allowed) {
-      const viewDecision = await hasCapability(repositories, principal, 'resource.view', {
-        resourceId,
-      });
-      if (!viewDecision.allowed) {
-        throw new NotFoundError('Resource not found');
-      }
-      throw new ForbiddenError(decision.safeExplanation);
-    }
-
-    const existing = await repositories.guardians.findByResourceAndUser(resourceId, discordUserId);
-    if (existing) {
-      throw new ConflictError('User is already a guardian for this resource.');
-    }
-
-    return this.runTransaction(async (tx) => {
-      const created = await repositories.guardians.add(
-        {
-          id: crypto.randomUUID(),
-          resourceId,
-          discordUserId,
-          role: 'GUARDIAN',
-        },
-        tx
-      );
-      await this.audit.log(
-        {
-          eventFamily: 'RESOURCE_CONFIGURATION',
-          eventType: 'RESOURCE_UPDATE',
-          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
-          operation: 'resource.guardian.add',
-          outcomeCode: 'SUCCESS',
-          capability: 'guardian.manage',
-          decisionCode: decision.decisionCode,
-          reasonCode: decision.reasonCode,
-          authoritySources: decision.authoritySources,
-          targetType: 'RESOURCE',
-          targetId: resourceId,
-          actorType: principal.type,
-          principalId: principal.id,
-          actorId: principal.subjectId,
-          authKind: principal.authKind,
-          resourceId,
-          payload: { guardianId: created.id, memberUserId: discordUserId },
-        },
-        tx
-      );
-      return created;
-    });
+    return this.guardians.addGuardianWithPrincipal(resourceId, discordUserId, principal);
   }
 
   /**
@@ -264,73 +210,14 @@ export class ResourceService {
     principal: Principal,
     targetUserId: string
   ): Promise<void> {
-    const { repositories } = this.deps;
-    const resource = await repositories.resources.findMetadataById(resourceId);
-    if (!resource) {
-      throw new NotFoundError('Resource not found');
-    }
-    const decision = await hasCapability(repositories, principal, 'guardian.manage', {
-      resourceId,
-    });
-    if (!decision.allowed) {
-      const viewDecision = await hasCapability(repositories, principal, 'resource.view', {
-        resourceId,
-      });
-      if (!viewDecision.allowed) {
-        throw new NotFoundError('Resource not found');
-      }
-      throw new ForbiddenError(decision.safeExplanation);
-    }
-
-    const targetGuardian = await repositories.guardians.findByResourceAndUser(
-      resourceId,
-      targetUserId
-    );
-    if (!targetGuardian) {
-      throw new NotFoundError('Guardian assignment not found.');
-    }
-    if (targetGuardian.role === 'OWNER') {
-      throw new ConflictError('Cannot remove the resource owner.');
-    }
-
-    await this.runTransaction(async (tx) => {
-      await repositories.guardians.remove(resourceId, targetUserId, tx);
-      await this.audit.log(
-        {
-          eventFamily: 'RESOURCE_CONFIGURATION',
-          eventType: 'RESOURCE_UPDATE',
-          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
-          operation: 'resource.guardian.remove',
-          outcomeCode: 'SUCCESS',
-          capability: 'guardian.manage',
-          decisionCode: decision.decisionCode,
-          reasonCode: decision.reasonCode,
-          authoritySources: decision.authoritySources,
-          targetType: 'RESOURCE',
-          targetId: resourceId,
-          actorType: principal.type,
-          principalId: principal.id,
-          actorId: principal.subjectId,
-          authKind: principal.authKind,
-          resourceId,
-          payload: { memberUserId: targetUserId },
-        },
-        tx
-      );
-    });
+    return this.guardians.removeGuardianWithPrincipal(resourceId, principal, targetUserId);
   }
 
   /**
    * Check if a user has Guardian or Owner context on a resource via canonical capability evaluation.
    */
   async isGuardian(resourceId: string, userId: string): Promise<boolean> {
-    const decision = await hasCapability(
-      this.deps.repositories,
-      createDiscordPrincipal(userId),
-      'guardian.context.read',
-      { resourceId }
-    );
-    return decision.allowed;
+    return this.guardians.isGuardian(resourceId, userId);
   }
 
   /**
@@ -460,77 +347,7 @@ export class ResourceService {
     discordUserId: string,
     actorId: string
   ): Promise<{ success: boolean; guardian?: Guardian; error?: string }> {
-    const { repositories } = this.deps;
-
-    // Verify resource exists
-    const resource = await repositories.resources.findById(resourceId);
-    if (!resource) {
-      return {
-        success: false,
-        error: `Resource not found: ${resourceId}`,
-      };
-    }
-
-    // Verify Actor has guardian.manage capability
-    const actorPrincipal = createDiscordPrincipal(actorId);
-    const decision = await hasCapability(repositories, actorPrincipal, 'guardian.manage', {
-      resourceId,
-    });
-    if (!decision.allowed) {
-      return { success: false, error: 'Only the resource owner can add guardians.' };
-    }
-
-    // Check if user is already a guardian
-    const existing = await repositories.guardians.findByResourceAndUser(resourceId, discordUserId);
-    if (existing) {
-      return {
-        success: false,
-        error: 'User is already a guardian for this resource',
-      };
-    }
-
-    const guardian = await this.runTransaction(async (tx) => {
-      const created = await repositories.guardians.add(
-        {
-          id: crypto.randomUUID(),
-          resourceId,
-          discordUserId,
-          role: 'GUARDIAN',
-        },
-        tx
-      );
-      await this.audit.log(
-        {
-          eventFamily: 'RESOURCE_CONFIGURATION',
-          eventType: 'RESOURCE_UPDATE',
-          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
-          operation: 'resource.guardian.add',
-          outcomeCode: 'SUCCESS',
-          capability: 'guardian.manage',
-          decisionCode: decision.decisionCode,
-          reasonCode: decision.reasonCode,
-          authoritySources: decision.authoritySources,
-          targetType: 'RESOURCE',
-          targetId: resourceId,
-          actorType: actorPrincipal.type,
-          principalId: actorPrincipal.id,
-          actorId,
-          authKind: actorPrincipal.authKind,
-          resourceId,
-          payload: { guardianId: created.id, memberUserId: discordUserId },
-        },
-        tx
-      );
-      return created;
-    });
-
-    logger.info('Added guardian to resource', {
-      resourceId,
-      guardianId: guardian.id,
-      discordUserId,
-    });
-
-    return { success: true, guardian };
+    return this.guardians.addGuardian(resourceId, discordUserId, actorId);
   }
 
   /**
@@ -541,62 +358,7 @@ export class ResourceService {
     actorId: string,
     targetUserId: string
   ): Promise<{ success: boolean; error?: string }> {
-    const { repositories } = this.deps;
-
-    // Verify Actor has guardian.manage capability
-    const actorPrincipal = createDiscordPrincipal(actorId);
-    const decision = await hasCapability(repositories, actorPrincipal, 'guardian.manage', {
-      resourceId,
-    });
-    if (!decision.allowed) {
-      return { success: false, error: 'Only the resource owner can remove guardians.' };
-    }
-
-    // Verify Target is a Guardian
-    const targetGuardian = await repositories.guardians.findByResourceAndUser(
-      resourceId,
-      targetUserId
-    );
-    if (!targetGuardian) {
-      return { success: false, error: 'User is not a guardian of this resource.' };
-    }
-    if (targetGuardian.role === 'OWNER') {
-      return { success: false, error: 'Cannot remove the resource owner.' };
-    }
-
-    await this.runTransaction(async (tx) => {
-      await repositories.guardians.remove(resourceId, targetUserId, tx);
-      await this.audit.log(
-        {
-          eventFamily: 'RESOURCE_CONFIGURATION',
-          eventType: 'RESOURCE_UPDATE',
-          surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
-          operation: 'resource.guardian.remove',
-          outcomeCode: 'SUCCESS',
-          capability: 'guardian.manage',
-          decisionCode: decision.decisionCode,
-          reasonCode: decision.reasonCode,
-          authoritySources: decision.authoritySources,
-          targetType: 'RESOURCE',
-          targetId: resourceId,
-          actorType: actorPrincipal.type,
-          principalId: actorPrincipal.id,
-          actorId,
-          authKind: actorPrincipal.authKind,
-          resourceId,
-          payload: { memberUserId: targetUserId },
-        },
-        tx
-      );
-    });
-
-    logger.info('Removed guardian from resource', {
-      resourceId,
-      actorId,
-      targetUserId,
-    });
-
-    return { success: true };
+    return this.guardians.removeGuardian(resourceId, actorId, targetUserId);
   }
 
   /**
@@ -606,20 +368,7 @@ export class ResourceService {
     resourceId: string,
     actorId: string
   ): Promise<{ success: boolean; guardians?: Guardian[]; error?: string }> {
-    const decision = await this.evaluateCapability(
-      createDiscordPrincipal(actorId),
-      'guardian.view',
-      { resourceId }
-    );
-    if (!decision.allowed) {
-      return {
-        success: false,
-        error: 'Access denied. Only the resource owner may list Guardian assignments.',
-      };
-    }
-
-    const guardians = await getEffectiveGuardians(this.deps.repositories, resourceId);
-    return { success: true, guardians };
+    return this.guardians.listGuardians(resourceId, actorId);
   }
 
   /**
@@ -647,7 +396,7 @@ export class ResourceService {
    * Get guardians for a resource.
    */
   async getGuardians(resourceId: string): Promise<Guardian[]> {
-    return getEffectiveGuardians(this.deps.repositories, resourceId);
+    return this.guardians.getGuardians(resourceId);
   }
 
   async verifyApiKey(
