@@ -243,6 +243,34 @@ describe('handleRequestAccess', () => {
     );
   });
 
+  it('truncates oversized reason strings to 500 characters before creating requests', async () => {
+    const longReason = 'R'.repeat(2500);
+    const { interaction } = createMockInteraction({ reason: longReason });
+    const createApprovalRequestMock = mock.fn(async () => ({
+      success: true,
+      request: {
+        id: 'req-long-reason',
+        resourceId,
+        status: 'PENDING' as const,
+        context: null,
+        createdAt: new Date(),
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    }));
+    const ctx = {
+      repositories: createVisibleRepos(),
+      services: { ports: { createApprovalRequest: createApprovalRequestMock } },
+    } as unknown as CommandContext;
+
+    await handleRequestAccess(interaction, ctx);
+    const callArgs = (
+      createApprovalRequestMock.mock.calls[0] as unknown as {
+        arguments: [unknown, unknown, unknown, unknown, { reason?: string }];
+      }
+    ).arguments;
+    assert.strictEqual(callArgs[4].reason?.length, 500);
+  });
+
   it('Error handling: should reply with generic error when repository throws an exception', async () => {
     const { interaction, mockReply } = createMockInteraction();
     const context = {

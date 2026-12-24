@@ -205,13 +205,13 @@ describe('OutboxWorker & Callback State Machine', () => {
       // Create a field for typed approval request
       await services.resource.createField(env.resourceId, 'API_KEY', 'secret-val', ownerPrincipal);
 
-      // Create an approval request
+      // Create an approval request with an oversized reason to verify Discord 2000-char cap
       const reqRes = await services.approval.createApprovalRequest({
         resourceId: env.resourceId,
         principal: createDiscordPrincipal('requester-x'),
         action: 'secret.value.read',
         targetKey: 'API_KEY',
-        reason: 'Deployment access',
+        reason: `Deployment access ${'x'.repeat(2500)}`,
       });
       assert.equal(reqRes.success, true);
 
@@ -260,6 +260,10 @@ describe('OutboxWorker & Callback State Machine', () => {
         assert.match(dm.content, /secret\.value\.read/);
         assert.match(dm.content, /API_KEY/);
         assert.match(dm.content, /<@requester-x>/);
+        assert.ok(
+          dm.content.length <= 2000,
+          'Guardian DM content must fit Discord 2000-char limit'
+        );
         assert.equal(dm.components?.length, 1);
       }
     });

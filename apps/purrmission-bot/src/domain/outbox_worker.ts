@@ -284,15 +284,22 @@ export class OutboxWorker {
       request.canonicalKeySet && request.canonicalKeySet.length > 0
         ? request.canonicalKeySet.join(', ')
         : request.targetKey;
+    const safeReason =
+      request.reason && request.reason.length > 500
+        ? `${request.reason.slice(0, 499)}…`
+        : request.reason;
     const lines = [
       `🔐 **Approval request** for resource: **${resourceName ?? resourceId}**`,
       `Request ID: \`${request.id}\``,
       `Action: \`${request.action}\``,
       ...(targetSummary ? [`Target: \`${targetSummary}\``] : []),
       `Requester: <@${request.requesterId}>`,
-      ...(request.reason ? [`Reason: ${request.reason}`] : []),
+      ...(safeReason ? [`Reason: ${safeReason}`] : []),
       `Expires: ${request.expiresAt.toISOString()}`,
     ];
+
+    const rawContent = lines.join('\n');
+    const content = rawContent.length > 2000 ? `${rawContent.slice(0, 1999)}…` : rawContent;
 
     const buttons = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
@@ -308,7 +315,7 @@ export class OutboxWorker {
     );
 
     return {
-      content: lines.join('\n'),
+      content,
       components: [buttons],
     };
   }

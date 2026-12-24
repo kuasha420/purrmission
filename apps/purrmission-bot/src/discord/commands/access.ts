@@ -46,7 +46,11 @@ export const accessCommand = new SlashCommandBuilder()
           .setRequired(false)
       )
       .addStringOption((option) =>
-        option.setName('reason').setDescription('Reason for requesting access').setRequired(false)
+        option
+          .setName('reason')
+          .setDescription('Reason for requesting access')
+          .setRequired(false)
+          .setMaxLength(500)
       )
   )
   .addSubcommand((subcommand) =>

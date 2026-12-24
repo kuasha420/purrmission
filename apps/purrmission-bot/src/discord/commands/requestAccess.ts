@@ -12,6 +12,7 @@ import { hasCapability } from '../../domain/policy.js';
 
 const OPAQUE_REQUEST_ERROR = '❌ Unable to submit access request for this target.';
 const ALLOWED_REQUEST_ACTIONS = new Set(['secret.value.read', 'totp.code.read']);
+const MAX_REQUEST_REASON_LENGTH = 500;
 
 /**
  * Handle the /access request command.
@@ -88,7 +89,11 @@ export async function handleRequestAccess(
     }
 
     const targetKey = action === 'secret.value.read' ? fieldName : null;
-    const reason = reasonInput?.trim() || `Requested ${action} via Discord command by <@${userId}>`;
+    const trimmedReason = reasonInput?.trim();
+    const reason =
+      trimmedReason && trimmedReason.length > 0
+        ? trimmedReason.slice(0, MAX_REQUEST_REASON_LENGTH)
+        : `Requested ${action} via Discord command by <@${userId}>`;
 
     // Create new approval request via DomainPorts (which enqueues outbox events atomically)
     const result = await services.ports.createApprovalRequest(
