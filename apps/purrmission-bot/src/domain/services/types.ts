@@ -1,5 +1,6 @@
 import type { RateLimiter } from '../../infra/rateLimit.js';
 import type { AuditService } from '../audit.js';
+import type { ApprovalEventBroker } from '../events/approval-events.js';
 import type { ApprovalRequest, Guardian, Principal, Resource } from '../models.js';
 import type { Repositories } from '../repositories.js';
 import type { ApprovalService } from './approval.service.js';
@@ -11,6 +12,7 @@ export interface ServiceDependencies {
   repositories: Repositories;
   audit: AuditService;
   approval?: ApprovalService;
+  approvalEvents?: ApprovalEventBroker;
   rateLimiter?: RateLimiter;
 }
 

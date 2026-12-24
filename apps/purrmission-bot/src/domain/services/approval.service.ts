@@ -17,6 +17,7 @@ import { logger } from '../../logging/logger.js';
 import { AuditService, buildOutboxEvent } from '../audit.js';
 import { AccessDeniedError, ForbiddenError } from '../auth.js';
 import { ConflictError } from '../errors.js';
+import { ApprovalEventBroker } from '../events/approval-events.js';
 import { getEffectiveGuardians, hasCapability } from '../policy.js';
 import { authFamilyForPrincipal, isHumanPrincipalType } from '../principal.js';
 import { deterministicUUID } from '../crypto.js';
@@ -75,12 +76,14 @@ function computeRequestPayloadDigest(fields: {
  */
 export class ApprovalService {
   readonly deps: ServiceDependencies;
+  readonly events: ApprovalEventBroker;
   private readonly audit: AuditService;
   private readonly rateLimiter: import('../../infra/rateLimit.js').RateLimiter;
 
   constructor(deps: ServiceDependencies) {
     if (!deps.audit) throw new TypeError('ApprovalService requires an audit dependency.');
     this.deps = deps;
+    this.events = deps.approvalEvents ?? new ApprovalEventBroker();
     this.audit = deps.audit;
     this.rateLimiter = deps.rateLimiter ?? rateLimiter;
   }
@@ -445,6 +448,16 @@ export class ApprovalService {
         guardianCount: guardians.length,
       });
 
+      this.events.publish({
+        requestId: request.id,
+        resourceId: request.resourceId,
+        status: request.status,
+        action: request.action,
+        requesterId: request.requesterId,
+        updatedAt: request.createdAt.toISOString(),
+        eventType: 'REQUEST_CREATED',
+      });
+
       return {
         success: true,
         request,
@@ -590,8 +603,8 @@ export class ApprovalService {
 
     // Check if request has expired
     if (request.expiresAt < new Date()) {
-      await this.runTransaction(async (tx) => {
-        await repositories.approvalRequests.expire(requestId, tx);
+      const didExpire = await this.runTransaction(async (tx) => {
+        const expired = await repositories.approvalRequests.expire(requestId, tx);
         await this.audit.log(
           {
             eventFamily: 'REQUEST_GRANT_LIFECYCLE',
@@ -614,7 +627,19 @@ export class ApprovalService {
           },
           tx
         );
+        return expired;
       });
+      if (didExpire) {
+        this.events.publish({
+          requestId: request.id,
+          resourceId: request.resourceId,
+          status: 'EXPIRED',
+          action: request.action,
+          requesterId: request.requesterId,
+          updatedAt: new Date().toISOString(),
+          eventType: 'REQUEST_EXPIRED',
+        });
+      }
       return {
         success: false,
         errorCode: 'CONFLICT',
@@ -1038,6 +1063,16 @@ export class ApprovalService {
         newStatus,
       });
 
+      this.events.publish({
+        requestId: updatedRequest.id,
+        resourceId: updatedRequest.resourceId,
+        status: updatedRequest.status,
+        action: updatedRequest.action,
+        requesterId: updatedRequest.requesterId,
+        updatedAt: (updatedRequest.resolvedAt ?? new Date()).toISOString(),
+        eventType: newStatus === 'APPROVED' ? 'REQUEST_APPROVED' : 'REQUEST_DENIED',
+      });
+
       const result: DecisionResult = {
         success: true,
         request: updatedRequest,
@@ -1160,6 +1195,15 @@ export class ApprovalService {
           },
           tx
         );
+      });
+      this.events.publish({
+        requestId: request.id,
+        resourceId: request.resourceId,
+        status: 'CANCELLED',
+        action: request.action,
+        requesterId: request.requesterId,
+        updatedAt: new Date().toISOString(),
+        eventType: 'REQUEST_CANCELLED',
       });
       return { success: true };
     } catch (err) {
