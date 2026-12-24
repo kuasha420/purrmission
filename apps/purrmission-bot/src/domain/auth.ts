@@ -6,6 +6,7 @@ import { computeAllKeyedDigestCandidates, computeKeyedDigestRecord, KeyManager }
 import { rateLimiter } from '../infra/rateLimit.js';
 import { AuditService } from './audit.js';
 import { correlationStorage } from '../logging/correlationContext.js';
+import { validatePrincipal } from './principal.js';
 import type { Prisma } from '@prisma/client';
 
 export class InvalidGrantError extends Error {
@@ -69,11 +70,13 @@ export interface TokenValidationOptions {
   allowedTypes?: CredentialType[];
 }
 
-export type CredentialMetadata = Omit<Credential, 'digest'>;
+export type CredentialMetadata = Omit<Credential, 'digest' | 'digestKeyId' | 'prefix'>;
 
 function toCredentialMetadata(credential: Credential): CredentialMetadata {
   const metadata: Partial<Credential> = { ...credential };
   delete metadata.digest;
+  delete metadata.digestKeyId;
+  delete metadata.prefix;
   return metadata as CredentialMetadata;
 }
 
@@ -485,8 +488,20 @@ export class AuthService {
     return null;
   }
 
+  private assertCanManageOwnCredentials(principal: Principal): void {
+    const validation = validatePrincipal(principal);
+    if (!validation.valid || principal.type !== 'PAWTHY_TOKEN') {
+      throw new ForbiddenError(
+        validation.safeExplanation ?? 'Only Pawthy tokens may manage their own credentials.'
+      );
+    }
+    if (!principal.scopes?.includes('token.manage-own')) {
+      throw new ForbiddenError('Credential lacks the required token.manage-own capability scope.');
+    }
+  }
+
   async listOwnCredentials(principal: Principal): Promise<CredentialMetadata[]> {
-    if (principal.type !== 'PAWTHY_TOKEN') throw new ForbiddenError();
+    this.assertCanManageOwnCredentials(principal);
     const credentials = await this.credentialRepo.findBySubject(
       principal.subjectId,
       'PAWTHY_TOKEN'
@@ -498,7 +513,7 @@ export class AuthService {
     principal: Principal,
     credentialId: string
   ): Promise<{ plaintext: string; credential: CredentialMetadata }> {
-    if (principal.type !== 'PAWTHY_TOKEN') throw new ForbiddenError();
+    this.assertCanManageOwnCredentials(principal);
     const plaintext = 'paw_' + randomBytes(32).toString('base64url');
     const digest = computeKeyedDigestRecord(plaintext, 'PAWTHY_TOKEN');
     return this.runTransaction(async (tx) => {
@@ -555,7 +570,7 @@ export class AuthService {
   }
 
   async revokeOwnCredential(principal: Principal, credentialId: string): Promise<void> {
-    if (principal.type !== 'PAWTHY_TOKEN') throw new ForbiddenError();
+    this.assertCanManageOwnCredentials(principal);
     await this.runTransaction(async (tx) => {
       const credential = await this.credentialRepo.findById(credentialId, tx);
       if (

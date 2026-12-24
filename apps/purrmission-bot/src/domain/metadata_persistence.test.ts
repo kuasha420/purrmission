@@ -318,6 +318,7 @@ describe('repository-backed metadata persistence', () => {
 
     const created = await services.approval.createApprovalRequest({
       resourceId: resource.id,
+      principal: createDiscordPrincipal('totp-requester'),
       requesterId: 'totp-requester',
       requesterType: 'DISCORD_USER',
       authKind: 'DISCORD',

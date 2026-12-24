@@ -52,6 +52,7 @@ describe('Project API', () => {
         'environment.view',
         'resource.view',
         'request.create',
+        'token.manage-own',
       ],
       audience: 'cli',
       targetType: 'ACCOUNT',
@@ -114,7 +115,7 @@ describe('Project API', () => {
     assert.strictEqual(body[0].name, 'P1');
   });
 
-  it('lists, rotates, and revokes Pawthy credentials without exposing digests', async () => {
+  it('lists, rotates, and revokes Pawthy credentials without exposing digests or prefixes', async () => {
     const inventoryResponse = await server.inject({
       method: 'GET',
       url: '/api/auth/credentials',
@@ -125,6 +126,8 @@ describe('Project API', () => {
     const inventory = JSON.parse(inventoryResponse.payload);
     assert.strictEqual(inventory.length, 1);
     assert.strictEqual('digest' in inventory[0], false);
+    assert.strictEqual('digestKeyId' in inventory[0], false);
+    assert.strictEqual('prefix' in inventory[0], false);
 
     const rotateResponse = await server.inject({
       method: 'POST',
@@ -136,6 +139,8 @@ describe('Project API', () => {
     const rotated = JSON.parse(rotateResponse.payload);
     assert.match(rotated.plaintext, /^paw_/);
     assert.strictEqual('digest' in rotated.credential, false);
+    assert.strictEqual('digestKeyId' in rotated.credential, false);
+    assert.strictEqual('prefix' in rotated.credential, false);
 
     const revokeResponse = await server.inject({
       method: 'DELETE',
@@ -147,6 +152,47 @@ describe('Project API', () => {
       await services.auth.validateToken(rotated.plaintext, { audience: 'cli' }),
       null
     );
+  });
+
+  it('denies credential management endpoints when token lacks token.manage-own', async () => {
+    const limitedToken = 'limited-no-manage-token';
+    const digest = computeKeyedDigestRecord(limitedToken, 'PAWTHY_TOKEN');
+    const created = await repositories.credentials.create({
+      type: 'PAWTHY_TOKEN',
+      subjectId: userId,
+      name: 'Limited Token',
+      digest: digest.digest,
+      digestKeyId: digest.keyId,
+      prefix: limitedToken.slice(0, 8),
+      scopes: ['project.view'],
+      audience: 'cli',
+      targetType: 'ACCOUNT',
+      targetId: userId,
+      expiresAt: new Date(Date.now() + 3600000),
+      revokedAt: null,
+      revokedReason: null,
+    });
+
+    const listRes = await server.inject({
+      method: 'GET',
+      url: '/api/auth/credentials',
+      headers: { Authorization: `Bearer ${limitedToken}` },
+    });
+    assert.strictEqual(listRes.statusCode, 403);
+
+    const rotateRes = await server.inject({
+      method: 'POST',
+      url: `/api/auth/credentials/${created.id}/rotate`,
+      headers: { Authorization: `Bearer ${limitedToken}` },
+    });
+    assert.strictEqual(rotateRes.statusCode, 403);
+
+    const revokeRes = await server.inject({
+      method: 'DELETE',
+      url: `/api/auth/credentials/${created.id}`,
+      headers: { Authorization: `Bearer ${limitedToken}` },
+    });
+    assert.strictEqual(revokeRes.statusCode, 403);
   });
 
   it('should create an environment', async () => {

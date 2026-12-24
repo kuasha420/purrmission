@@ -3,10 +3,48 @@ import type { AuthKind, Principal, PrincipalType, ReasonCode } from './models.js
 
 const AUTH_KIND_BY_PRINCIPAL_TYPE: Readonly<Record<PrincipalType, AuthKind>> = {
   DISCORD_USER: 'DISCORD',
+  WEB_SESSION: 'WEB_SESSION',
+  WEB_BEARER: 'WEB_BEARER',
   PAWTHY_TOKEN: 'PAWTHY',
   RESOURCE_API_KEY: 'API_KEY',
   SERVICE: 'SERVICE',
 };
+
+export const WEB_BEARER_AUDIENCE = 'purrmission-web' as const;
+
+/**
+ * Returns true when the principal type represents a human Discord-backed identity.
+ */
+export function isHumanPrincipalType(
+  type: string
+): type is Extract<PrincipalType, 'DISCORD_USER' | 'WEB_SESSION' | 'WEB_BEARER' | 'PAWTHY_TOKEN'> {
+  return (
+    type === 'DISCORD_USER' ||
+    type === 'WEB_SESSION' ||
+    type === 'WEB_BEARER' ||
+    type === 'PAWTHY_TOKEN'
+  );
+}
+
+/**
+ * Returns the canonical authentication family for a principal.
+ * Per KB §6.9, web sessions and their child web bearers share the WEB family.
+ */
+export function authFamilyForPrincipal(principal: Principal): string {
+  switch (principal.type) {
+    case 'PAWTHY_TOKEN':
+      return 'PAWTHY_CLI';
+    case 'RESOURCE_API_KEY':
+      return 'RESOURCE_KEY';
+    case 'SERVICE':
+      return 'SERVICE';
+    case 'WEB_SESSION':
+    case 'WEB_BEARER':
+      return 'WEB';
+    case 'DISCORD_USER':
+      return 'DISCORD';
+  }
+}
 
 export interface PrincipalValidationResult {
   valid: boolean;
@@ -73,7 +111,7 @@ export function validatePrincipal(
   }
 
   if (
-    (principal.type === 'DISCORD_USER' || principal.type === 'PAWTHY_TOKEN') &&
+    isHumanPrincipalType(principal.type) &&
     principal.actorDiscordId !== undefined &&
     principal.actorDiscordId !== principal.subjectId
   ) {
@@ -81,6 +119,14 @@ export function validatePrincipal(
       valid: false,
       reasonCode: 'AUTH_SUBJECT_MISMATCH',
       safeExplanation: 'Authenticated actor does not match the authorization subject.',
+    };
+  }
+
+  if (principal.type === 'WEB_BEARER' && principal.audience !== WEB_BEARER_AUDIENCE) {
+    return {
+      valid: false,
+      reasonCode: 'WRONG_AUDIENCE',
+      safeExplanation: 'Web bearer token must target the purrmission-web audience.',
     };
   }
 

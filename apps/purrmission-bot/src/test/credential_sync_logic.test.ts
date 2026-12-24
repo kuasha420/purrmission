@@ -361,6 +361,7 @@ describe('Credential Sync Logic Smoke Test', () => {
     // 4c. Create Request (Simulate API Logic)
     const requestResult = await services.approval.createApprovalRequest({
       resourceId: resource.id,
+      principal: createDiscordPrincipal(guardianId),
       context: { requesterId: guardianId, reason: 'Test Access' },
     });
     assert.strictEqual(requestResult.success, true);
@@ -406,6 +407,7 @@ describe('Credential Sync Logic Smoke Test', () => {
     // Create approval request with default expiration (24h)
     const result = await services.approval.createApprovalRequest({
       resourceId,
+      principal: createDiscordPrincipal(requesterId),
       context: { requesterId },
     });
     assert.strictEqual(result.success, true);
@@ -443,6 +445,7 @@ describe('Credential Sync Logic Smoke Test', () => {
     // Verify that creation fails with non-positive expiresInMs
     const invalidResult = await services.approval.createApprovalRequest({
       resourceId,
+      principal: createDiscordPrincipal(requesterId),
       expiresInMs: 0,
     });
     assert.strictEqual(invalidResult.success, false);
