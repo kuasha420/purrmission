@@ -72,7 +72,12 @@ export function createServices(baseDeps: {
     baseDeps.repositories.projects,
     resource,
     audit,
-    baseDeps.repositories.transaction
+    baseDeps.repositories.transaction,
+    {
+      resources: baseDeps.repositories.resources,
+      guardians: baseDeps.repositories.guardians,
+      credentials: baseDeps.repositories.credentials,
+    }
   );
 
   const callbackDestinations = new CallbackDestinationService(

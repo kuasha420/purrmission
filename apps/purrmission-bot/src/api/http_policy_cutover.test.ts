@@ -276,15 +276,17 @@ describe('HTTP Policy Cutover & Contract Conformance', () => {
       assert.strictEqual(putRes.statusCode, 403);
     });
 
-    it('enforces legacy GET /secrets fails closed with 405 Method Not Allowed', async () => {
+    it('returns metadata-only DTOs on GET /secrets with private, no-store and zero decryption', async () => {
       const getRes = await server.inject({
         method: 'GET',
         url: `/api/projects/${projectId}/environments/${envId}/secrets`,
         headers: { Authorization: `Bearer ${ownerToken}` },
       });
-      assert.strictEqual(getRes.statusCode, 405);
-      assert.strictEqual(getRes.headers.allow, 'PUT');
-      assert.strictEqual(getRes.headers['cache-control'], 'no-store');
+      assert.strictEqual(getRes.statusCode, 200);
+      assert.strictEqual(getRes.headers['cache-control'], 'private, no-store');
+      const body = getRes.json();
+      assert.ok(Array.isArray(body.items));
+      assert.strictEqual(body.nextCursor, null);
     });
 
     it('allows Owner and Reader to reveal environment secrets via authenticated POST /secrets/reveal', async () => {

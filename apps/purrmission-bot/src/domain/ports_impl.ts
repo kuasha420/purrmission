@@ -1,12 +1,14 @@
 import type {
   DomainPorts,
   CreateProjectDTO,
+  UpdateProjectDTO,
+  UpdateEnvironmentDTO,
   AddMemberDTO,
   CreateEnvironmentDTO,
   BatchSetSecretsDTO,
   CallbackDestinationDTO,
 } from './ports.js';
-import { ForbiddenError, NotFoundError, ConflictError } from './ports.js';
+import { ForbiddenError, NotFoundError, ConflictError, ValidationError } from './ports.js';
 import type {
   Principal,
   Project,
@@ -17,7 +19,7 @@ import type {
   EvaluationResult,
 } from './models.js';
 import type { Repositories } from './repositories.js';
-import { authFamilyForPrincipal, validatePrincipal } from './principal.js';
+import { audienceForPrincipal, authFamilyForPrincipal, validatePrincipal } from './principal.js';
 import { hasCapability } from './policy.js';
 import { ProjectService } from './project.js';
 import { ApprovalService } from './services/approval.service.js';
@@ -101,6 +103,7 @@ export class DomainPortsImpl implements DomainPorts {
     return this.projectService.createProject(
       {
         name: dto.name,
+        description: dto.description ?? undefined,
         ownerId: principal.subjectId,
       },
       principal
@@ -192,11 +195,127 @@ export class DomainPortsImpl implements DomainPorts {
     return project;
   }
 
+  async updateProject(
+    principal: Principal,
+    projectId: string,
+    dto: UpdateProjectDTO,
+    correlationId?: string
+  ): Promise<Project> {
+    this.ensureValidPrincipal(principal);
+    const project = await this.projectService.getProject(projectId);
+    if (!project) throw new NotFoundError('Project not found');
+
+    const auth = await hasCapability(this.repositories, principal, 'project.update', { projectId });
+    if (!auth.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'project.update',
+        outcomeCode: 'DENIED',
+        decisionCode: auth.decisionCode,
+        reasonCode: auth.reasonCode,
+        authoritySources: auth.authoritySources,
+        targetType: 'PROJECT',
+        targetId: projectId,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        projectId,
+        correlationId,
+        payload: { reason: auth.safeExplanation },
+      });
+      await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
+    }
+
+    return this.projectService.updateProject(projectId, dto, principal);
+  }
+
+  async deleteProject(
+    principal: Principal,
+    projectId: string,
+    correlationId?: string
+  ): Promise<void> {
+    this.ensureValidPrincipal(principal);
+    const project = await this.projectService.getProject(projectId);
+    if (!project) throw new NotFoundError('Project not found');
+
+    const auth = await hasCapability(this.repositories, principal, 'project.delete', { projectId });
+    if (!auth.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'project.delete',
+        outcomeCode: 'DENIED',
+        decisionCode: auth.decisionCode,
+        reasonCode: auth.reasonCode,
+        authoritySources: auth.authoritySources,
+        targetType: 'PROJECT',
+        targetId: projectId,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        projectId,
+        correlationId,
+        payload: { reason: auth.safeExplanation },
+      });
+      await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
+    }
+
+    await this.projectService.deleteProject(projectId, principal);
+  }
+
+  async transferProject(
+    principal: Principal,
+    projectId: string,
+    newOwnerId: string,
+    correlationId?: string
+  ): Promise<Project> {
+    this.ensureValidPrincipal(principal);
+    const project = await this.projectService.getProject(projectId);
+    if (!project) throw new NotFoundError('Project not found');
+
+    const auth = await hasCapability(this.repositories, principal, 'project.transfer', {
+      projectId,
+    });
+    if (!auth.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'project.transfer',
+        outcomeCode: 'DENIED',
+        decisionCode: auth.decisionCode,
+        reasonCode: auth.reasonCode,
+        authoritySources: auth.authoritySources,
+        targetType: 'PROJECT',
+        targetId: projectId,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        projectId,
+        correlationId,
+        payload: { reason: auth.safeExplanation },
+      });
+      await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
+    }
+
+    if (newOwnerId === project.ownerId) {
+      throw new ValidationError('New owner must be a different user than the current owner.');
+    }
+
+    return this.projectService.transferProject(projectId, newOwnerId, principal);
+  }
+
   async addProjectMember(
     principal: Principal,
     dto: AddMemberDTO,
     correlationId?: string
-  ): Promise<void> {
+  ): Promise<ProjectMember> {
     this.ensureValidPrincipal(principal);
     const project = await this.projectService.getProject(dto.projectId);
     if (!project) throw new NotFoundError('Project not found');
@@ -227,7 +346,64 @@ export class DomainPortsImpl implements DomainPorts {
       await this.throwProjectVisibilityAwareDenied(principal, dto.projectId, auth.safeExplanation);
     }
 
-    await this.projectService.addMember(dto.projectId, dto.memberUserId, dto.role, principal);
+    if (dto.memberUserId === project.ownerId) {
+      throw new ConflictError('Project owner cannot be added as a project member.');
+    }
+
+    return this.projectService.addMember(dto.projectId, dto.memberUserId, dto.role, principal);
+  }
+
+  async updateProjectMemberRole(
+    principal: Principal,
+    projectId: string,
+    memberUserId: string,
+    role: 'WRITER' | 'READER',
+    correlationId?: string
+  ): Promise<ProjectMember> {
+    this.ensureValidPrincipal(principal);
+    const project = await this.projectService.getProject(projectId);
+    if (!project) throw new NotFoundError('Project not found');
+
+    const auth = await hasCapability(this.repositories, principal, 'project.members.manage', {
+      projectId,
+    });
+    if (!auth.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'project.member.update',
+        outcomeCode: 'DENIED',
+        decisionCode: auth.decisionCode,
+        reasonCode: auth.reasonCode,
+        authoritySources: auth.authoritySources,
+        targetType: 'PROJECT',
+        targetId: projectId,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        projectId,
+        correlationId,
+        payload: { reason: auth.safeExplanation },
+      });
+      await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
+    }
+
+    if (memberUserId === project.ownerId) {
+      throw new ConflictError('Cannot change the role of the project owner.');
+    }
+
+    const updated = await this.projectService.updateMemberRole(
+      projectId,
+      memberUserId,
+      role,
+      principal
+    );
+    if (!updated) {
+      throw new NotFoundError('Project member not found');
+    }
+    return updated;
   }
 
   async removeProjectMember(
@@ -432,6 +608,149 @@ export class DomainPortsImpl implements DomainPorts {
     return this.projectService.getEnvironment(projectId, envSlug);
   }
 
+  async getEnvironmentById(
+    principal: Principal,
+    projectId: string,
+    envId: string,
+    correlationId?: string
+  ): Promise<Environment | null> {
+    this.ensureValidPrincipal(principal);
+    const project = await this.projectService.getProject(projectId);
+    if (!project) return null;
+
+    const auth = await hasCapability(this.repositories, principal, 'environment.view', {
+      projectId,
+      environmentId: envId,
+    });
+    if (!auth.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'environment.view',
+        outcomeCode: 'DENIED',
+        decisionCode: auth.decisionCode,
+        reasonCode: auth.reasonCode,
+        authoritySources: auth.authoritySources,
+        targetType: 'ENVIRONMENT',
+        targetId: envId,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        projectId,
+        environmentId: envId,
+        correlationId,
+        payload: { reason: auth.safeExplanation },
+      });
+      await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
+    }
+
+    return this.projectService.getEnvironmentById(projectId, envId);
+  }
+
+  async updateEnvironment(
+    principal: Principal,
+    projectId: string,
+    envId: string,
+    dto: UpdateEnvironmentDTO,
+    correlationId?: string
+  ): Promise<Environment> {
+    this.ensureValidPrincipal(principal);
+    const project = await this.projectService.getProject(projectId);
+    if (!project) throw new NotFoundError('Project not found');
+
+    const env = await this.projectService.getEnvironmentById(projectId, envId);
+    if (!env) {
+      const viewAuth = await hasCapability(this.repositories, principal, 'project.view', {
+        projectId,
+      });
+      if (!viewAuth.allowed) throw new NotFoundError('Project not found');
+      throw new NotFoundError('Environment not found');
+    }
+
+    const auth = await hasCapability(this.repositories, principal, 'environment.update', {
+      projectId,
+      environmentId: envId,
+    });
+    if (!auth.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'environment.update',
+        outcomeCode: 'DENIED',
+        decisionCode: auth.decisionCode,
+        reasonCode: auth.reasonCode,
+        authoritySources: auth.authoritySources,
+        targetType: 'ENVIRONMENT',
+        targetId: envId,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        projectId,
+        environmentId: envId,
+        correlationId,
+        payload: { reason: auth.safeExplanation },
+      });
+      await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
+    }
+
+    const reasonCode = auth.reasonCode === 'WRITER' ? 'WRITER' : 'OWNER';
+    return this.projectService.updateEnvironment(projectId, envId, dto, principal, reasonCode);
+  }
+
+  async deleteEnvironment(
+    principal: Principal,
+    projectId: string,
+    envId: string,
+    correlationId?: string
+  ): Promise<void> {
+    this.ensureValidPrincipal(principal);
+    const project = await this.projectService.getProject(projectId);
+    if (!project) throw new NotFoundError('Project not found');
+
+    const env = await this.projectService.getEnvironmentById(projectId, envId);
+    if (!env) {
+      const viewAuth = await hasCapability(this.repositories, principal, 'project.view', {
+        projectId,
+      });
+      if (!viewAuth.allowed) throw new NotFoundError('Project not found');
+      throw new NotFoundError('Environment not found');
+    }
+
+    const auth = await hasCapability(this.repositories, principal, 'environment.delete', {
+      projectId,
+      environmentId: envId,
+    });
+    if (!auth.allowed) {
+      await this.audit.log({
+        eventFamily: 'AUTHORIZATION',
+        eventType: 'AUTHORIZATION_DECISION',
+        surface: correlationStorage.getStore()?.surface ?? 'DOMAIN',
+        operation: 'environment.delete',
+        outcomeCode: 'DENIED',
+        decisionCode: auth.decisionCode,
+        reasonCode: auth.reasonCode,
+        authoritySources: auth.authoritySources,
+        targetType: 'ENVIRONMENT',
+        targetId: envId,
+        actorType: principal.type,
+        principalId: principal.id,
+        actorId: principal.subjectId,
+        authKind: principal.authKind,
+        projectId,
+        environmentId: envId,
+        correlationId,
+        payload: { reason: auth.safeExplanation },
+      });
+      await this.throwProjectVisibilityAwareDenied(principal, projectId, auth.safeExplanation);
+    }
+
+    await this.projectService.deleteEnvironment(projectId, envId, principal);
+  }
+
   // ---------------------------------------------------------------------------
   // Secrets & Reveal Operations
   // ---------------------------------------------------------------------------
@@ -508,7 +827,7 @@ export class DomainPortsImpl implements DomainPorts {
       }
 
       const authFamily = authFamilyForPrincipal(principal);
-      const audience = principal.audience || 'purrmission-bot';
+      const audience = audienceForPrincipal(principal);
 
       try {
         await this.approvalService.consumeGrant(

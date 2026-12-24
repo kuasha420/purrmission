@@ -151,18 +151,26 @@ describe('System API E2E Tests (real services + real SQLite)', () => {
       assert.equal(invalid.statusCode, 401);
     });
 
-    it('fails closed with 405 Method Not Allowed for authenticated callers', async () => {
+    it('returns metadata-only DTOs with private, no-store and rejects URL grant/key params', async () => {
       const { project, env, ownerToken } = await seedProjectEnvAndTokens();
 
-      const response = await server.inject({
+      const rejectedQuery = await server.inject({
         method: 'GET',
         url: `/api/projects/${project.id}/environments/${env.id}/secrets?grantId=grant-1&keys=DB_PASS`,
         headers: { Authorization: `Bearer ${ownerToken}` },
       });
-      assert.equal(response.statusCode, 405);
+      assert.equal(rejectedQuery.statusCode, 400);
+
+      const response = await server.inject({
+        method: 'GET',
+        url: `/api/projects/${project.id}/environments/${env.id}/secrets`,
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      });
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers['cache-control'], 'private, no-store');
       const data = JSON.parse(response.payload);
-      assert.equal(data.error, 'method_not_allowed');
-      assert.equal(response.headers.allow, 'PUT');
+      assert.ok(Array.isArray(data.items));
+      assert.equal(data.nextCursor, null);
     });
   });
 

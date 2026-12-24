@@ -19,7 +19,11 @@ import { AccessDeniedError, ForbiddenError } from '../auth.js';
 import { ConflictError } from '../errors.js';
 import { ApprovalEventBroker } from '../events/approval-events.js';
 import { getEffectiveGuardians, hasCapability } from '../policy.js';
-import { authFamilyForPrincipal, isHumanPrincipalType } from '../principal.js';
+import {
+  audienceForPrincipal,
+  authFamilyForPrincipal,
+  isHumanPrincipalType,
+} from '../principal.js';
 import { deterministicUUID } from '../crypto.js';
 import { digestVersions, resolveTargetVersions } from '../target_versions.js';
 import { correlationStorage } from '../../logging/correlationContext.js';
@@ -160,7 +164,7 @@ export class ApprovalService {
     const requesterType = principal.type;
     const authKind = principal.authKind;
     const authFamily = input.authFamily || authFamilyForPrincipal(principal);
-    const audience = input.audience || principal.audience || 'purrmission-bot';
+    const audience = input.audience || audienceForPrincipal(principal);
     const action = input.action;
     if (action !== 'secret.value.read' && action !== 'totp.code.read') {
       return {

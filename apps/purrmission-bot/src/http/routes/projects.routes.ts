@@ -2,14 +2,51 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
 import { ForbiddenError, NotFoundError } from '../../domain/errors.js';
+import { audienceForPrincipal, authFamilyForPrincipal } from '../../domain/principal.js';
 import type { Services } from '../../domain/services.js';
-import { extractPrincipal, type AuthenticateHook } from '../auth.js';
+import { extractPrincipal, requireRecentAuthForWeb, type AuthenticateHook } from '../auth.js';
 
 // Zod Schemas
 const CreateProjectSchema = z
   .object({
     name: z.string().trim().min(1).max(128),
     description: z.string().max(1024).nullable().optional(),
+  })
+  .strict();
+
+const UpdateProjectSchema = z
+  .object({
+    name: z.string().trim().min(1).max(128).optional(),
+    description: z.string().max(1024).nullable().optional(),
+  })
+  .strict()
+  .refine((data) => data.name !== undefined || data.description !== undefined, {
+    message: 'At least one of name or description must be provided.',
+  });
+
+const TransferProjectSchema = z
+  .object({
+    newOwnerId: z.string().trim().min(1).max(128),
+  })
+  .strict();
+
+const AddProjectMemberSchema = z
+  .object({
+    userId: z.string().trim().min(1).max(128),
+    role: z.enum(['WRITER', 'READER']),
+  })
+  .strict();
+
+const UpdateProjectMemberSchema = z
+  .object({
+    role: z.enum(['WRITER', 'READER']),
+  })
+  .strict();
+
+const ProjectMemberParamsSchema = z
+  .object({
+    projectId: z.string().uuid(),
+    userId: z.string().trim().min(1).max(128),
   })
   .strict();
 
@@ -25,6 +62,22 @@ const CreateEnvironmentSchema = z
   })
   .strict();
 
+const UpdateEnvironmentSchema = z
+  .object({
+    name: z.string().trim().min(1).max(128).optional(),
+    slug: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .regex(/^[a-z0-9-]+$/)
+      .optional(),
+  })
+  .strict()
+  .refine((data) => data.name !== undefined || data.slug !== undefined, {
+    message: 'At least one of name or slug must be provided.',
+  });
+
 const ProjectParamsSchema = z
   .object({
     projectId: z.string().uuid(),
@@ -35,6 +88,14 @@ const EnvironmentParamsSchema = z
   .object({
     projectId: z.string().uuid(),
     envId: z.string().uuid(),
+  })
+  .strict();
+
+const ListSecretsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    cursor: z.string().min(1).max(2048).optional(),
+    filter: z.string().max(128).optional(),
   })
   .strict();
 
@@ -64,7 +125,7 @@ export function registerProjectRoutes(
   authenticate: AuthenticateHook
 ): void {
   // ---------------------------------------------------------------------------
-  // Projects & Environments (via DomainPorts)
+  // Projects & Environments (via DomainPorts + Exact Capability Hydration)
   // ---------------------------------------------------------------------------
 
   server.post(
@@ -88,8 +149,16 @@ export function registerProjectRoutes(
         },
         req.correlationId
       );
+      const capabilities = await services.metadata.evaluateObjectCapabilities(
+        principal,
+        'PROJECT',
+        { projectId: project.id }
+      );
 
-      return rep.header('Cache-Control', 'no-store').status(201).send(project);
+      return rep
+        .header('Cache-Control', 'no-store')
+        .status(201)
+        .send({ ...project, capabilities });
     }
   );
 
@@ -102,7 +171,15 @@ export function registerProjectRoutes(
       const userId = req.user.id;
       const principal = extractPrincipal(req, userId);
       const projects = await services.ports.listProjects(principal, req.correlationId);
-      return rep.header('Cache-Control', 'no-store').send(projects);
+      const hydrated = await Promise.all(
+        projects.map(async (project) => ({
+          ...project,
+          capabilities: await services.metadata.evaluateObjectCapabilities(principal, 'PROJECT', {
+            projectId: project.id,
+          }),
+        }))
+      );
+      return rep.header('Cache-Control', 'no-store').send(hydrated);
     }
   );
 
@@ -122,9 +199,211 @@ export function registerProjectRoutes(
       const project = await services.ports.getProject(principal, projectId, req.correlationId);
       if (!project) throw new NotFoundError('Project not found');
 
-      return rep.header('Cache-Control', 'no-store').send(project);
+      const capabilities = await services.metadata.evaluateObjectCapabilities(
+        principal,
+        'PROJECT',
+        { projectId: project.id }
+      );
+
+      return rep.header('Cache-Control', 'no-store').send({ ...project, capabilities });
     }
   );
+
+  server.patch(
+    '/api/projects/:projectId',
+    {
+      preHandler: [authenticate],
+      schema: {
+        params: ProjectParamsSchema,
+        body: UpdateProjectSchema,
+      },
+    },
+    async (req, rep) => {
+      const { projectId } = req.params as z.infer<typeof ProjectParamsSchema>;
+      const { name, description } = req.body as z.infer<typeof UpdateProjectSchema>;
+      const principal = extractPrincipal(req, req.user.id);
+
+      const updated = await services.ports.updateProject(
+        principal,
+        projectId,
+        { name, description },
+        req.correlationId
+      );
+      const capabilities = await services.metadata.evaluateObjectCapabilities(
+        principal,
+        'PROJECT',
+        { projectId: updated.id }
+      );
+
+      return rep.header('Cache-Control', 'no-store').send({ ...updated, capabilities });
+    }
+  );
+
+  server.delete(
+    '/api/projects/:projectId',
+    {
+      preHandler: [authenticate],
+      schema: {
+        params: ProjectParamsSchema,
+      },
+    },
+    async (req, rep) => {
+      const { projectId } = req.params as z.infer<typeof ProjectParamsSchema>;
+      const principal = extractPrincipal(req, req.user.id);
+
+      // Verify visibility & capability before enforcing recent-auth (anti-enumeration, KB §7.6).
+      const existing = await services.project.getProject(projectId);
+      if (!existing) throw new NotFoundError('Project not found');
+      const auth = await services.resource.evaluateCapability(principal, 'project.delete', {
+        projectId,
+      });
+      if (!auth.allowed) {
+        const view = await services.resource.evaluateCapability(principal, 'project.view', {
+          projectId,
+        });
+        if (!view.allowed) throw new NotFoundError('Project not found');
+        throw new ForbiddenError(auth.safeExplanation);
+      }
+
+      requireRecentAuthForWeb(req);
+
+      await services.ports.deleteProject(principal, projectId, req.correlationId);
+      return rep.header('Cache-Control', 'no-store').status(204).send();
+    }
+  );
+
+  server.post(
+    '/api/projects/:projectId/transfer',
+    {
+      preHandler: [authenticate],
+      schema: {
+        params: ProjectParamsSchema,
+        body: TransferProjectSchema,
+      },
+    },
+    async (req, rep) => {
+      const { projectId } = req.params as z.infer<typeof ProjectParamsSchema>;
+      const { newOwnerId } = req.body as z.infer<typeof TransferProjectSchema>;
+      const principal = extractPrincipal(req, req.user.id);
+
+      const existing = await services.project.getProject(projectId);
+      if (!existing) throw new NotFoundError('Project not found');
+      const auth = await services.resource.evaluateCapability(principal, 'project.transfer', {
+        projectId,
+      });
+      if (!auth.allowed) {
+        const view = await services.resource.evaluateCapability(principal, 'project.view', {
+          projectId,
+        });
+        if (!view.allowed) throw new NotFoundError('Project not found');
+        throw new ForbiddenError(auth.safeExplanation);
+      }
+
+      requireRecentAuthForWeb(req);
+
+      const transferred = await services.ports.transferProject(
+        principal,
+        projectId,
+        newOwnerId,
+        req.correlationId
+      );
+      return rep.header('Cache-Control', 'no-store').send(transferred);
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Project Members
+  // ---------------------------------------------------------------------------
+
+  server.get(
+    '/api/projects/:projectId/members',
+    {
+      preHandler: [authenticate],
+      schema: {
+        params: ProjectParamsSchema,
+      },
+    },
+    async (req, rep) => {
+      const { projectId } = req.params as z.infer<typeof ProjectParamsSchema>;
+      const principal = extractPrincipal(req, req.user.id);
+
+      const members = await services.ports.listProjectMembers(
+        principal,
+        projectId,
+        req.correlationId
+      );
+      return rep.header('Cache-Control', 'no-store').send(members);
+    }
+  );
+
+  server.post(
+    '/api/projects/:projectId/members',
+    {
+      preHandler: [authenticate],
+      schema: {
+        params: ProjectParamsSchema,
+        body: AddProjectMemberSchema,
+      },
+    },
+    async (req, rep) => {
+      const { projectId } = req.params as z.infer<typeof ProjectParamsSchema>;
+      const { userId, role } = req.body as z.infer<typeof AddProjectMemberSchema>;
+      const principal = extractPrincipal(req, req.user.id);
+
+      const member = await services.ports.addProjectMember(
+        principal,
+        { projectId, memberUserId: userId, role },
+        req.correlationId
+      );
+      return rep.header('Cache-Control', 'no-store').status(201).send(member);
+    }
+  );
+
+  server.patch(
+    '/api/projects/:projectId/members/:userId',
+    {
+      preHandler: [authenticate],
+      schema: {
+        params: ProjectMemberParamsSchema,
+        body: UpdateProjectMemberSchema,
+      },
+    },
+    async (req, rep) => {
+      const { projectId, userId } = req.params as z.infer<typeof ProjectMemberParamsSchema>;
+      const { role } = req.body as z.infer<typeof UpdateProjectMemberSchema>;
+      const principal = extractPrincipal(req, req.user.id);
+
+      const updated = await services.ports.updateProjectMemberRole(
+        principal,
+        projectId,
+        userId,
+        role,
+        req.correlationId
+      );
+      return rep.header('Cache-Control', 'no-store').send(updated);
+    }
+  );
+
+  server.delete(
+    '/api/projects/:projectId/members/:userId',
+    {
+      preHandler: [authenticate],
+      schema: {
+        params: ProjectMemberParamsSchema,
+      },
+    },
+    async (req, rep) => {
+      const { projectId, userId } = req.params as z.infer<typeof ProjectMemberParamsSchema>;
+      const principal = extractPrincipal(req, req.user.id);
+
+      await services.ports.removeProjectMember(principal, projectId, userId, req.correlationId);
+      return rep.header('Cache-Control', 'no-store').status(204).send();
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Environments
+  // ---------------------------------------------------------------------------
 
   server.post(
     '/api/projects/:projectId/environments',
@@ -150,7 +429,15 @@ export function registerProjectRoutes(
         },
         req.correlationId
       );
-      return rep.header('Cache-Control', 'no-store').status(201).send(env);
+      const capabilities = await services.metadata.evaluateObjectCapabilities(
+        principal,
+        'ENVIRONMENT',
+        { projectId, environmentId: env.id }
+      );
+      return rep
+        .header('Cache-Control', 'no-store')
+        .status(201)
+        .send({ ...env, capabilities });
     }
   );
 
@@ -168,9 +455,99 @@ export function registerProjectRoutes(
       const principal = extractPrincipal(req, userId);
 
       const envs = await services.ports.listEnvironments(principal, projectId, req.correlationId);
-      return rep.header('Cache-Control', 'no-store').send(envs);
+      const hydrated = await Promise.all(
+        envs.map(async (env) => ({
+          ...env,
+          capabilities: await services.metadata.evaluateObjectCapabilities(
+            principal,
+            'ENVIRONMENT',
+            { projectId, environmentId: env.id }
+          ),
+        }))
+      );
+      return rep.header('Cache-Control', 'no-store').send(hydrated);
     }
   );
+
+  server.get(
+    '/api/projects/:projectId/environments/:envId',
+    {
+      preHandler: [authenticate],
+      schema: {
+        params: EnvironmentParamsSchema,
+      },
+    },
+    async (req, rep) => {
+      const { projectId, envId } = req.params as z.infer<typeof EnvironmentParamsSchema>;
+      const principal = extractPrincipal(req, req.user.id);
+
+      const env = await services.ports.getEnvironmentById(
+        principal,
+        projectId,
+        envId,
+        req.correlationId
+      );
+      if (!env) throw new NotFoundError('Environment not found');
+
+      const capabilities = await services.metadata.evaluateObjectCapabilities(
+        principal,
+        'ENVIRONMENT',
+        { projectId, environmentId: env.id }
+      );
+      return rep.header('Cache-Control', 'no-store').send({ ...env, capabilities });
+    }
+  );
+
+  server.patch(
+    '/api/projects/:projectId/environments/:envId',
+    {
+      preHandler: [authenticate],
+      schema: {
+        params: EnvironmentParamsSchema,
+        body: UpdateEnvironmentSchema,
+      },
+    },
+    async (req, rep) => {
+      const { projectId, envId } = req.params as z.infer<typeof EnvironmentParamsSchema>;
+      const { name, slug } = req.body as z.infer<typeof UpdateEnvironmentSchema>;
+      const principal = extractPrincipal(req, req.user.id);
+
+      const updated = await services.ports.updateEnvironment(
+        principal,
+        projectId,
+        envId,
+        { name, slug },
+        req.correlationId
+      );
+      const capabilities = await services.metadata.evaluateObjectCapabilities(
+        principal,
+        'ENVIRONMENT',
+        { projectId, environmentId: updated.id }
+      );
+      return rep.header('Cache-Control', 'no-store').send({ ...updated, capabilities });
+    }
+  );
+
+  server.delete(
+    '/api/projects/:projectId/environments/:envId',
+    {
+      preHandler: [authenticate],
+      schema: {
+        params: EnvironmentParamsSchema,
+      },
+    },
+    async (req, rep) => {
+      const { projectId, envId } = req.params as z.infer<typeof EnvironmentParamsSchema>;
+      const principal = extractPrincipal(req, req.user.id);
+
+      await services.ports.deleteEnvironment(principal, projectId, envId, req.correlationId);
+      return rep.header('Cache-Control', 'no-store').status(204).send();
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Environment Secrets (Metadata-only GET + Write PUT + Explicit POST Reveal)
+  // ---------------------------------------------------------------------------
 
   server.get(
     '/api/projects/:projectId/environments/:envId/secrets',
@@ -178,16 +555,59 @@ export function registerProjectRoutes(
       preHandler: [authenticate],
       schema: {
         params: EnvironmentParamsSchema,
+        querystring: ListSecretsQuerySchema,
       },
     },
-    async (_req, rep) => {
-      // Secret redemption is a state-changing, one-time grant consumption and therefore must not
-      // happen on GET. This legacy route intentionally performs no policy lookup, approval
-      // creation, grant consumption, or value-bearing repository read.
-      return rep.status(405).header('allow', 'PUT').header('Cache-Control', 'no-store').send({
-        error: 'method_not_allowed',
-        message:
-          'Secret value retrieval is unavailable. PUT replaces secrets and does not redeem access.',
+    async (req, rep) => {
+      const { projectId, envId } = req.params as z.infer<typeof EnvironmentParamsSchema>;
+      const { limit, cursor, filter } = req.query as z.infer<typeof ListSecretsQuerySchema>;
+      const principal = extractPrincipal(req, req.user.id);
+
+      const env = await services.project.getEnvironmentById(projectId, envId);
+      if (!env || !env.resourceId) {
+        throw new NotFoundError('Environment not found');
+      }
+
+      const [envView, resourceView, secretMeta] = await Promise.all([
+        services.resource.evaluateCapability(principal, 'environment.view', {
+          projectId,
+          environmentId: envId,
+        }),
+        services.resource.evaluateCapability(principal, 'resource.view', {
+          projectId,
+          environmentId: envId,
+          resourceId: env.resourceId,
+        }),
+        services.resource.evaluateCapability(principal, 'secret.metadata.read', {
+          projectId,
+          environmentId: envId,
+          resourceId: env.resourceId,
+        }),
+      ]);
+
+      if (!envView.allowed && !resourceView.allowed) {
+        throw new NotFoundError('Environment not found');
+      }
+
+      const page = await services.metadata.listSecrets(principal, {
+        projectId,
+        environmentId: envId,
+        resourceId: env.resourceId,
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor !== undefined ? { cursor } : {}),
+        ...(filter !== undefined ? { filter } : {}),
+      });
+
+      if (!secretMeta.allowed && page.items.length === 0) {
+        if (!envView.allowed) {
+          throw new NotFoundError('Environment not found');
+        }
+        throw new ForbiddenError(secretMeta.safeExplanation);
+      }
+
+      return rep.header('Cache-Control', 'private, no-store').send({
+        items: page.items,
+        nextCursor: page.nextCursor,
       });
     }
   );
@@ -281,8 +701,8 @@ export function registerProjectRoutes(
             null,
             {
               canonicalKeys: keys,
-              authFamily: 'PAWTHY_CLI',
-              audience: principal.audience ?? 'cli',
+              authFamily: authFamilyForPrincipal(principal),
+              audience: audienceForPrincipal(principal),
               reason,
               idempotencyKey,
               expiresInMs: 15 * 60 * 1000,

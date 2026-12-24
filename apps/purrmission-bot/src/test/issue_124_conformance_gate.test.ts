@@ -678,14 +678,21 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         )
       );
 
-      // Legacy GET reveals fail closed with 405 + no-store
-      const legacyBundle = await server.inject({
+      // GET /secrets returns metadata-only DTOs (zero plaintext values, private, no-store),
+      // while legacy single-field GET reveal fails closed with 405 + no-store
+      const metadataBundle = await server.inject({
         method: 'GET',
         url: `/api/projects/${projectAId}/environments/${envAId}/secrets`,
         headers: { Authorization: `Bearer ${tokenOwnerA}` },
       });
-      assert.equal(legacyBundle.statusCode, 405);
-      assert.equal(legacyBundle.headers['cache-control'], 'no-store');
+      assert.equal(metadataBundle.statusCode, 200);
+      assert.equal(metadataBundle.headers['cache-control'], 'private, no-store');
+      const metadataPayload = metadataBundle.json();
+      assert.ok(Array.isArray(metadataPayload.items));
+      for (const item of metadataPayload.items) {
+        assert.equal('value' in item, false);
+        assert.equal(item.kind, 'SECRET');
+      }
 
       const legacyField = await server.inject({
         method: 'GET',

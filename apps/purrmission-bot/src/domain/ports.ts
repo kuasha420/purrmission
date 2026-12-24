@@ -31,6 +31,16 @@ export interface CreateProjectDTO {
   description?: string | null;
 }
 
+export interface UpdateProjectDTO {
+  name?: string;
+  description?: string | null;
+}
+
+export interface UpdateEnvironmentDTO {
+  name?: string;
+  slug?: string;
+}
+
 export interface AddMemberDTO {
   projectId: string;
   memberUserId: string;
@@ -76,7 +86,31 @@ export interface DomainPorts {
     projectId: string,
     correlationId?: string
   ): Promise<Project | null>;
-  addProjectMember(principal: Principal, dto: AddMemberDTO, correlationId?: string): Promise<void>;
+  updateProject(
+    principal: Principal,
+    projectId: string,
+    dto: UpdateProjectDTO,
+    correlationId?: string
+  ): Promise<Project>;
+  deleteProject(principal: Principal, projectId: string, correlationId?: string): Promise<void>;
+  transferProject(
+    principal: Principal,
+    projectId: string,
+    newOwnerId: string,
+    correlationId?: string
+  ): Promise<Project>;
+  addProjectMember(
+    principal: Principal,
+    dto: AddMemberDTO,
+    correlationId?: string
+  ): Promise<ProjectMember>;
+  updateProjectMemberRole(
+    principal: Principal,
+    projectId: string,
+    memberUserId: string,
+    role: 'WRITER' | 'READER',
+    correlationId?: string
+  ): Promise<ProjectMember>;
   removeProjectMember(
     principal: Principal,
     projectId: string,
@@ -106,6 +140,25 @@ export interface DomainPorts {
     envSlug: string,
     correlationId?: string
   ): Promise<Environment | null>;
+  getEnvironmentById(
+    principal: Principal,
+    projectId: string,
+    envId: string,
+    correlationId?: string
+  ): Promise<Environment | null>;
+  updateEnvironment(
+    principal: Principal,
+    projectId: string,
+    envId: string,
+    dto: UpdateEnvironmentDTO,
+    correlationId?: string
+  ): Promise<Environment>;
+  deleteEnvironment(
+    principal: Principal,
+    projectId: string,
+    envId: string,
+    correlationId?: string
+  ): Promise<void>;
 
   // Secrets & Reveal Operations
   getSecrets(

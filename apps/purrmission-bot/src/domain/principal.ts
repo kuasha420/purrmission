@@ -46,6 +46,26 @@ export function authFamilyForPrincipal(principal: Principal): string {
   }
 }
 
+/**
+ * Returns the canonical audience for a principal when evaluating or issuing scoped grants.
+ * Per KB §6.9, web sessions and their child web bearers share the `purrmission-web` audience.
+ */
+export function audienceForPrincipal(principal: Principal): string {
+  if (principal.audience) return principal.audience;
+  switch (principal.type) {
+    case 'PAWTHY_TOKEN':
+      return 'cli';
+    case 'WEB_SESSION':
+    case 'WEB_BEARER':
+      return WEB_BEARER_AUDIENCE;
+    case 'RESOURCE_API_KEY':
+      return 'api';
+    case 'DISCORD_USER':
+    case 'SERVICE':
+      return 'purrmission-bot';
+  }
+}
+
 export interface PrincipalValidationResult {
   valid: boolean;
   reasonCode?: Extract<ReasonCode, 'INVALID_AUTH' | 'AUTH_SUBJECT_MISMATCH' | 'WRONG_AUDIENCE'>;

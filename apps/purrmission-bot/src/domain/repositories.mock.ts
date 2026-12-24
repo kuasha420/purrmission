@@ -92,6 +92,8 @@ export class InMemoryResourceRepository implements ResourceRepository {
   async update(
     id: string,
     data: {
+      name?: string;
+      mode?: Resource['mode'];
       totpAccountId?: string | null;
       totpDelegationEnvelope?: TOTPLinkEnvelope | null;
       version?: string;
@@ -105,6 +107,8 @@ export class InMemoryResourceRepository implements ResourceRepository {
     const linkChanges = 'totpAccountId' in data || 'totpDelegationEnvelope' in data;
     const updated: Resource = {
       ...resource,
+      name: data.name ?? resource.name,
+      mode: data.mode ?? resource.mode,
       totpAccountId:
         data.totpAccountId === null ? undefined : (data.totpAccountId ?? resource.totpAccountId),
       totpDelegationEnvelope:
@@ -117,6 +121,10 @@ export class InMemoryResourceRepository implements ResourceRepository {
     };
     this.resources.set(id, updated);
     return updated;
+  }
+
+  async delete(id: string): Promise<void> {
+    this.resources.delete(id);
   }
 
   async findMetadataById(id: string): Promise<ResourceMetadata | null> {
@@ -194,6 +202,21 @@ export class InMemoryGuardianRepository implements GuardianRepository {
       }
     }
     this.resources?.rotateVersion(resourceId);
+  }
+
+  async reconcileLinkedOwnerMirrors(resourceId: string, newOwnerId: string): Promise<number> {
+    let removed = 0;
+    for (const [id, guardian] of this.guardians.entries()) {
+      if (
+        guardian.resourceId === resourceId &&
+        (guardian.role === 'OWNER' || guardian.discordUserId === newOwnerId)
+      ) {
+        this.guardians.delete(id);
+        removed++;
+      }
+    }
+    this.resources?.rotateVersion(resourceId);
+    return removed;
   }
 }
 
@@ -502,6 +525,14 @@ export class InMemoryTOTPRepository implements TOTPRepository {
   async create(
     account: Omit<TOTPAccount, 'id' | 'createdAt' | 'updatedAt' | 'version'>
   ): Promise<TOTPAccount> {
+    for (const existing of this.accounts.values()) {
+      if (
+        existing.ownerDiscordUserId === account.ownerDiscordUserId &&
+        existing.accountName === account.accountName
+      ) {
+        throw new DuplicateError(`TOTP account "${account.accountName}" already exists.`);
+      }
+    }
     const newAccount: TOTPAccount = {
       ...account,
       id: crypto.randomUUID(),
@@ -534,6 +565,49 @@ export class InMemoryTOTPRepository implements TOTPRepository {
       }
     }
     return updated;
+  }
+
+  async updateMetadata(
+    id: string,
+    data: { accountName?: string; issuer?: string | null }
+  ): Promise<TOTPAccountMetadata> {
+    const existing = this.accounts.get(id);
+    if (!existing) throw new Error(`TOTP account not found: ${id}`);
+    if (data.accountName !== undefined && data.accountName !== existing.accountName) {
+      for (const candidate of this.accounts.values()) {
+        if (
+          candidate.id !== id &&
+          candidate.ownerDiscordUserId === existing.ownerDiscordUserId &&
+          candidate.accountName === data.accountName
+        ) {
+          throw new DuplicateError(`TOTP account "${data.accountName}" already exists.`);
+        }
+      }
+    }
+    const updated: TOTPAccount = {
+      ...existing,
+      accountName: data.accountName ?? existing.accountName,
+      issuer: data.issuer === null ? undefined : (data.issuer ?? existing.issuer),
+      version: crypto.randomUUID(),
+      updatedAt: new Date(),
+    };
+    this.accounts.set(id, updated);
+    if (this.resources) {
+      for (const res of this.resources.resources.values()) {
+        if (res.totpAccountId === id) {
+          this.resources.rotateVersion(res.id);
+        }
+      }
+    }
+    return {
+      id: updated.id,
+      ownerDiscordUserId: updated.ownerDiscordUserId,
+      accountName: updated.accountName,
+      issuer: updated.issuer ?? null,
+      version: updated.version,
+      createdAt: updated.createdAt,
+      updatedAt: updated.updatedAt,
+    };
   }
 
   async updateBackupKey(id: string, backupKey: string): Promise<TOTPAccountMetadata> {
@@ -1271,6 +1345,105 @@ export class InMemoryProjectRepository implements ProjectRepository {
     return this.projects.get(id) ?? null;
   }
 
+  async updateProject(
+    id: string,
+    data: { name?: string; description?: string | null }
+  ): Promise<Project> {
+    const existing = this.projects.get(id);
+    if (!existing) throw new Error(`Project not found: ${id}`);
+    const updated: Project = {
+      ...existing,
+      name: data.name ?? existing.name,
+      description: data.description !== undefined ? data.description : existing.description,
+      updatedAt: new Date(),
+    };
+    this.projects.set(id, updated);
+    return updated;
+  }
+
+  async deleteProject(id: string): Promise<void> {
+    this.projects.delete(id);
+    for (const [envId, env] of this.environments.entries()) {
+      if (env.projectId === id) {
+        this.environments.delete(envId);
+      }
+    }
+    for (const [key, member] of this.members.entries()) {
+      if (member.projectId === id) {
+        this.members.delete(key);
+      }
+    }
+  }
+
+  async transferProject(id: string, newOwnerId: string): Promise<Project> {
+    const existing = this.projects.get(id);
+    if (!existing) throw new Error(`Project not found: ${id}`);
+    this.members.delete(`${id}::${newOwnerId}`);
+    const updated: Project = {
+      ...existing,
+      ownerId: newOwnerId,
+      policyVersion: crypto.randomUUID(),
+      updatedAt: new Date(),
+    };
+    this.projects.set(id, updated);
+    return updated;
+  }
+
+  async updateMemberRole(
+    projectId: string,
+    userId: string,
+    role: ProjectMemberRole
+  ): Promise<ProjectMember | null> {
+    const key = `${projectId}::${userId}`;
+    const existing = this.members.get(key);
+    if (!existing) return null;
+    const updated: ProjectMember = {
+      ...existing,
+      role,
+      updatedAt: new Date(),
+    };
+    this.members.set(key, updated);
+    const p = this.projects.get(projectId);
+    if (p) {
+      p.policyVersion = crypto.randomUUID();
+    }
+    return updated;
+  }
+
+  async updateEnvironment(
+    projectId: string,
+    envId: string,
+    data: { name?: string; slug?: string }
+  ): Promise<Environment> {
+    const existing = this.environments.get(envId);
+    if (!existing || existing.projectId !== projectId) {
+      throw new Error(`Environment not found: ${envId}`);
+    }
+    if (data.slug !== undefined && data.slug !== existing.slug) {
+      const conflict = await this.findEnvironment(projectId, data.slug);
+      if (conflict && conflict.id !== envId) {
+        throw new DuplicateError(
+          `Environment with slug "${data.slug}" already exists in this project.`
+        );
+      }
+    }
+    const updated: Environment = {
+      ...existing,
+      name: data.name ?? existing.name,
+      slug: data.slug ?? existing.slug,
+      updatedAt: new Date(),
+    };
+    this.environments.set(envId, updated);
+    return updated;
+  }
+
+  async deleteEnvironment(projectId: string, envId: string): Promise<void> {
+    const existing = this.environments.get(envId);
+    if (existing && existing.projectId === projectId) {
+      this.environments.delete(envId);
+    }
+  }
+
   async listProjectsByOwner(ownerId: string): Promise<Project[]> {
     return Array.from(this.projects.values()).filter((p) => p.ownerId === ownerId);
   }
@@ -1438,6 +1611,19 @@ export class InMemoryCredentialRepository implements CredentialRepository {
       cred.revokedReason = reason;
       cred.version = crypto.randomUUID();
     }
+  }
+
+  async revokeByTarget(targetType: string, targetId: string, reason: string): Promise<number> {
+    let count = 0;
+    for (const cred of this.credentials.values()) {
+      if (cred.targetType === targetType && cred.targetId === targetId && !cred.revokedAt) {
+        cred.revokedAt = new Date();
+        cred.revokedReason = reason;
+        cred.version = crypto.randomUUID();
+        count++;
+      }
+    }
+    return count;
   }
 
   async updateLastUsed(id: string): Promise<void> {
