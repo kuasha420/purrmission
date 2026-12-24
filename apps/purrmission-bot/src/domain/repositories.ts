@@ -1294,19 +1294,40 @@ export class PrismaAuditRepository implements AuditRepository {
 
   async findByScope(scope: AuditScope): Promise<AuditLog[]> {
     if (scope.type === 'SUBJECT') {
-      const rows = await this.prisma.auditLog.findMany({
-        where: {
-          OR: [
-            { actorId: scope.id },
-            { principalId: scope.id },
-            { actorId: { contains: scope.id } },
-            { principalId: { contains: scope.id } },
-            { targetId: { contains: scope.id } },
-            { resolverId: { contains: scope.id } },
-          ],
-        },
-        orderBy: { createdAt: 'desc' },
-      });
+      const subjectId = scope.id;
+      const jsonEscapedSubjectId = JSON.stringify(subjectId).slice(1, -1);
+      const matchingIds = await this.prisma.$queryRaw<Array<{ id: string }>>`
+        SELECT "id"
+        FROM "AuditLog"
+        WHERE "actorId" = ${subjectId}
+           OR "principalId" = ${subjectId}
+           OR instr(COALESCE("actorId", ''), ${subjectId}) > 0
+           OR instr(COALESCE("principalId", ''), ${subjectId}) > 0
+           OR instr(COALESCE("targetId", ''), ${subjectId}) > 0
+           OR instr(COALESCE("resolverId", ''), ${subjectId}) > 0
+           OR instr(COALESCE("payload", ''), ${subjectId}) > 0
+           OR instr(COALESCE("payload", ''), ${jsonEscapedSubjectId}) > 0
+        ORDER BY "createdAt" DESC
+      `;
+      if (matchingIds.length === 0) {
+        return [];
+      }
+      const idChunks: string[][] = [];
+      for (let i = 0; i < matchingIds.length; i += 500) {
+        idChunks.push(matchingIds.slice(i, i + 500).map(({ id }) => id));
+      }
+      const rows = (
+        await Promise.all(
+          idChunks.map((ids) =>
+            this.prisma.auditLog.findMany({
+              where: { id: { in: ids } },
+              orderBy: { createdAt: 'desc' },
+            })
+          )
+        )
+      )
+        .flat()
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
       return rows
         .map((row) => this.mapPrismaToDomain(row))
         .filter((event) =>

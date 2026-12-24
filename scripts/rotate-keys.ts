@@ -100,7 +100,11 @@ function parseArgs(): RotateConfig {
 
 interface ModelDelegate {
   count(): Promise<number>;
-  findMany(args: { take: number; skip: number }): Promise<Record<string, unknown>[]>;
+  findMany(args: {
+    take: number;
+    skip: number;
+    orderBy: { id: 'asc' };
+  }): Promise<Record<string, unknown>[]>;
   update(args: {
     where: { id: string };
     data: Record<string, unknown>;
@@ -136,6 +140,7 @@ async function rotateEncryptedModel(
     const batch = await modelDelegate.findMany({
       take: config.batchSize,
       skip: i,
+      orderBy: { id: 'asc' },
     });
 
     for (const item of batch) {
@@ -276,17 +281,20 @@ export async function rotateAllEncryptedFields(
     return summaries;
   }
 
-  return prisma.$transaction(async (tx) => {
-    const summaries = await runRotationTargets(tx, config);
-    const totalFailures = summaries.reduce((sum, s) => sum + s.failed, 0);
-    if (totalFailures > 0) {
-      throw new RotationRollbackError(
-        `Rotation encountered ${totalFailures} failure(s); transaction rolled back.`,
-        summaries
-      );
-    }
-    return summaries;
-  });
+  return prisma.$transaction(
+    async (tx) => {
+      const summaries = await runRotationTargets(tx, config);
+      const totalFailures = summaries.reduce((sum, s) => sum + s.failed, 0);
+      if (totalFailures > 0) {
+        throw new RotationRollbackError(
+          `Rotation encountered ${totalFailures} failure(s); transaction rolled back.`,
+          summaries
+        );
+      }
+      return summaries;
+    },
+    { maxWait: 10_000, timeout: 600_000 }
+  );
 }
 
 async function main() {
