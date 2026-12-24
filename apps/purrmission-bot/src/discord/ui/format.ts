@@ -123,13 +123,13 @@ export function spoilerBlock(value: string, lang = 'text'): string {
   const hasTripleBacktick = value.includes('```');
 
   if (hasSpoilerDelimiter && hasTripleBacktick) {
-    return `${unmutatedCodeBlock(value, lang)}\n_Contains \`||\` and \`\`\` — shown in code block to preserve exact copy-paste value._`;
+    return `${unmutatedCodeBlock(value, lang)}\n_Contains \`||\` and triple backticks — shown in code block to preserve exact copy-paste value._`;
   }
   if (hasSpoilerDelimiter) {
     return `${unmutatedCodeBlock(value, lang)}\n_Contains \`||\` — shown in code block to preserve exact copy-paste value._`;
   }
   if (hasTripleBacktick) {
-    return `${unmutatedCodeBlock(value, lang)}\n_Contains \`\`\` — shown in code block to preserve exact copy-paste value._`;
+    return `${unmutatedCodeBlock(value, lang)}\n_Contains triple backticks — shown in code block to preserve exact copy-paste value._`;
   }
 
   return `||\`\`\`${lang}\n${value}\n\`\`\`||`;
@@ -139,16 +139,12 @@ export function spoilerBlock(value: string, lang = 'text'): string {
  * Format single-line sensitive values (6-digit TOTP codes, short recovery keys, tokens/fields)
  * as a spoiler-wrapped inline code span for safe reveal and effortless copying.
  *
- * Automatically delegates multi-line or >80-char values to `spoilerBlock`.
+ * Automatically delegates multi-line, >80-char, or `||`-containing values to `spoilerBlock`.
  * NEVER injects `\u200b` zero-width characters inside secrets!
  */
 export function spoilerCode(value: string): string {
-  if (value.includes('\n') || value.includes('\r') || value.length > 80) {
+  if (value.includes('\n') || value.includes('\r') || value.length > 80 || value.includes('||')) {
     return spoilerBlock(value, 'text');
-  }
-
-  if (value.includes('||')) {
-    return `${unmutatedCodeBlock(value, 'text')}\n_Contains \`||\` — shown in code block to preserve exact copy-paste value._`;
   }
 
   if (value.includes('`')) {
@@ -160,6 +156,70 @@ export function spoilerCode(value: string): string {
   }
 
   return `||\`${value}\`||`;
+}
+
+function avoidSplitSurrogate(value: string, start: number, end: number): number {
+  if (end < value.length && end > start + 1) {
+    const code = value.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      return end - 1;
+    }
+  }
+  return end;
+}
+
+/**
+ * Split a sensitive value into Discord-message-safe formatted chunks where every chunk is
+ * guaranteed `<= maxLength` (default `DISCORD_LIMITS.CONTENT` = 2000) without mutating or
+ * truncating a single character of the original secret.
+ */
+export function chunkSecretForDm(value: string, maxLength = DISCORD_LIMITS.CONTENT): string[] {
+  if (value.length === 0) {
+    return [spoilerBlock('', 'text')];
+  }
+
+  const chunks: string[] = [];
+  let offset = 0;
+
+  while (offset < value.length) {
+    const remaining = value.length - offset;
+    const maxCandidateEnd = avoidSplitSurrogate(
+      value,
+      offset,
+      offset + Math.min(remaining, maxLength)
+    );
+
+    if (spoilerCode(value.slice(offset, maxCandidateEnd)).length <= maxLength) {
+      chunks.push(spoilerCode(value.slice(offset, maxCandidateEnd)));
+      offset = maxCandidateEnd;
+      continue;
+    }
+
+    // Binary search the largest slice whose formatted spoiler/code-block wrapper fits `maxLength`.
+    let low = offset + 1;
+    let high = maxCandidateEnd;
+    let bestEnd = offset + 1;
+
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidateEnd = avoidSplitSurrogate(value, offset, mid);
+      if (candidateEnd <= offset) {
+        low = mid + 1;
+        continue;
+      }
+      if (spoilerCode(value.slice(offset, candidateEnd)).length <= maxLength) {
+        bestEnd = candidateEnd;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+
+    chunks.push(spoilerCode(value.slice(offset, bestEnd)));
+    offset = bestEnd;
+  }
+
+  return chunks;
 }
 
 export type DiscordTimestampStyle = 'R' | 'f' | 'F' | 't' | 'T' | 'd' | 'D';

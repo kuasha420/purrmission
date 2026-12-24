@@ -6,6 +6,7 @@ import { createDiscordPrincipal } from '../../../../domain/principal.js';
 import { OPAQUE_RESOURCE_DENIAL, hasResourceCapability } from '../helpers.js';
 import {
   DISCORD_LIMITS,
+  chunkSecretForDm,
   discordTimestamp,
   embedReply,
   errorEmbed,
@@ -349,10 +350,8 @@ export async function handleFieldsGet(
           ),
         ],
       });
-      const chunkSize = 1900;
-      for (let offset = 0; offset < field.value.length; offset += chunkSize) {
-        const chunk = field.value.slice(offset, offset + chunkSize);
-        await dm.send({ content: spoilerCode(chunk) });
+      for (const chunkMessage of chunkSecretForDm(field.value)) {
+        await dm.send({ content: chunkMessage });
       }
     }
 

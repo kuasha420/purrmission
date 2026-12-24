@@ -300,6 +300,38 @@ describe('twoFa command module', () => {
       await handleGet2FA(dmFail.interaction, context);
       assert.match(replyInfo(dmFail.replyCalls[0]).content, /couldn't send you a DM/);
     });
+
+    it('delivers >4KB backup key with || and backticks via chunked DMs without truncation', async () => {
+      mock.method(rateLimiter, 'check', () => true);
+      const largeBackupKey = `${'k'.repeat(1885)}||${'`'.repeat(8)}q`.repeat(3);
+      await seedAccount({ accountName: 'HugeBackup', backupKey: largeBackupKey });
+
+      const ok = createMockChatInputInteraction({
+        userId: 'user-123',
+        options: {
+          subcommand: 'get',
+          strings: { account: 'HugeBackup' },
+          booleans: { backup: true },
+        },
+      });
+      await handleGet2FA(ok.interaction, context);
+
+      assert.match(replyInfo(ok.replyCalls[0]).content, /Sent to your DMs/);
+      assert.ok(ok.userHandle.dmCalls.length >= 4);
+      const chunkMessages = ok.userHandle.dmCalls.slice(1);
+      const reconstructed = chunkMessages
+        .map((payload) => {
+          const text = extractDiscordText(payload);
+          assert.ok(text.length <= 2000, `Backup DM chunk exceeded 2000 chars: ${text.length}`);
+          const match = /^(`{3,})text\n([\s\S]*)\n\1(?:\n_.*_)?$/.exec(text);
+          const spoilerMatch = /^\|\|(`{3,})text\n([\s\S]*)\n\1\|\|$/.exec(text);
+          const inner = match?.[2] ?? spoilerMatch?.[2];
+          assert.ok(inner !== undefined, `Unexpected chunk format: ${text.slice(0, 60)}`);
+          return inner;
+        })
+        .join('');
+      assert.equal(reconstructed, largeBackupKey);
+    });
   });
 
   describe('handleUpdate2FA', () => {

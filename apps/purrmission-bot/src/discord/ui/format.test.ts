@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   COLORS,
   DISCORD_LIMITS,
+  chunkSecretForDm,
   codeBlock,
   createEmbed,
   discordTimestamp,
@@ -90,6 +91,45 @@ describe('discord/ui/format', () => {
     assert.ok(bothResult.includes(withBoth));
     assert.ok(bothResult.startsWith('````text\n'));
     assert.ok(!bothResult.includes('\u200b'));
+    assert.match(bothResult, /Contains `\|\|` and triple backticks/);
+    assert.ok(!bothResult.includes('_Contains `||` and ```'));
+
+    // Short single-line secret with both || and ``` delegates to spoilerBlock consistently
+    assert.equal(spoilerCode(withBoth), bothResult);
+
+    // Triple backticks only uses plain-text disclaimer (no unclosed ``` inside italics)
+    assert.match(tripleResult, /Contains triple backticks/);
+    assert.ok(!tripleResult.includes('_Contains ```'));
+  });
+
+  it('chunks large secrets safely within DISCORD_LIMITS.CONTENT even with || and backtick runs', () => {
+    const trickySecret = `${'a'.repeat(1880)}||${'`'.repeat(12)}b`.repeat(3);
+    const chunks = chunkSecretForDm(trickySecret);
+
+    assert.ok(chunks.length >= 3);
+    for (const chunk of chunks) {
+      assert.ok(
+        chunk.length <= DISCORD_LIMITS.CONTENT,
+        `Chunk length ${chunk.length} exceeds ${DISCORD_LIMITS.CONTENT}`
+      );
+      assert.ok(!chunk.includes('\u200b'));
+    }
+
+    // Reconstruct raw secret from chunk contents to prove zero truncation/mutation
+    const extracted = chunks
+      .map((chunk) => {
+        const fenced = /^\|?\|?(`{3,})text\n([\s\S]*)\n\1\|?\|?(?:\n_.*_)?$/.exec(chunk);
+        if (fenced) return fenced[2];
+        const inline = /^\|\|(`+)(?: )?([\s\S]*?)(?: )?\1\|\|$/.exec(chunk);
+        assert.ok(inline, `Unexpected chunk format: ${chunk.slice(0, 40)}`);
+        return inline[2];
+      })
+      .join('');
+    assert.equal(extracted, trickySecret);
+
+    // Empty secret returns a valid spoiler block within limits
+    assert.equal(chunkSecretForDm('').length, 1);
+    assert.ok(chunkSecretForDm('')[0].length <= DISCORD_LIMITS.CONTENT);
   });
 
   it('formats Discord timestamps from Date and Unix seconds', () => {

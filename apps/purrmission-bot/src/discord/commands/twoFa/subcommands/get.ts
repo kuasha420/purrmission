@@ -6,14 +6,17 @@ import { rateLimiter } from '../../../../infra/rateLimit.js';
 import { sendDmEmbedOrFallback } from '../helpers.js';
 import {
   DISCORD_LIMITS,
+  chunkSecretForDm,
   discordTimestamp,
   embedReply,
   errorEmbed,
   inlineCode,
   secretEmbed,
   spoilerCode,
+  successEmbed,
   warningEmbed,
 } from '../../../ui/format.js';
+import { logger } from '../../../../logging/logger.js';
 
 export async function handleGet2FA(
   interaction: ChatInputCommandInteraction,
@@ -94,26 +97,90 @@ export async function handleGet2FA(
     }
 
     const formattedKey = spoilerCode(recoveryKey);
-    const fitsField = formattedKey.length <= DISCORD_LIMITS.EMBED_FIELD_VALUE;
-    const backupEmbed = secretEmbed(
-      `🔑 Backup Recovery Key — ${account.accountName}`,
-      fitsField ? undefined : formattedKey,
-      {
-        fields: [
-          ...(account.issuer ? [{ name: 'Issuer', value: account.issuer, inline: true }] : []),
-          ...(fitsField ? [{ name: 'Recovery Key', value: formattedKey, inline: false }] : []),
-        ],
-        footer: 'Keep this key safe and do not share it',
-        timestamp: true,
-      }
-    );
+    const baseFields = account.issuer
+      ? [{ name: 'Issuer', value: account.issuer, inline: true }]
+      : [];
 
-    await sendDmEmbedOrFallback(
-      interaction,
-      backupEmbed,
-      `Your backup key for **${account.accountName}** has been sent via DM.`,
-      'Failed to DM backup key:'
-    );
+    if (formattedKey.length <= DISCORD_LIMITS.EMBED_FIELD_VALUE) {
+      const backupEmbed = secretEmbed(
+        `🔑 Backup Recovery Key — ${account.accountName}`,
+        undefined,
+        {
+          fields: [...baseFields, { name: 'Recovery Key', value: formattedKey, inline: false }],
+          footer: 'Keep this key safe and do not share it',
+          timestamp: true,
+        }
+      );
+
+      await sendDmEmbedOrFallback(
+        interaction,
+        backupEmbed,
+        `Your backup key for **${account.accountName}** has been sent via DM.`,
+        'Failed to DM backup key:'
+      );
+      return;
+    }
+
+    if (formattedKey.length <= DISCORD_LIMITS.EMBED_DESCRIPTION) {
+      const backupEmbed = secretEmbed(
+        `🔑 Backup Recovery Key — ${account.accountName}`,
+        formattedKey,
+        {
+          fields: baseFields,
+          footer: 'Keep this key safe and do not share it',
+          timestamp: true,
+        }
+      );
+
+      await sendDmEmbedOrFallback(
+        interaction,
+        backupEmbed,
+        `Your backup key for **${account.accountName}** has been sent via DM.`,
+        'Failed to DM backup key:'
+      );
+      return;
+    }
+
+    // Very large backup key (>4KB): send header embed + un-truncated spoilered chunks via DM
+    try {
+      const dm = await interaction.user.createDM();
+      await dm.send({
+        embeds: [
+          secretEmbed(
+            `🔑 Backup Recovery Key — ${account.accountName}`,
+            `Value exceeds a single Discord embed (${recoveryKey.length} chars) — delivered below in full.`,
+            {
+              fields: baseFields,
+              footer: 'Keep this key safe and do not share it',
+              timestamp: true,
+            }
+          ),
+        ],
+      });
+      for (const chunkMessage of chunkSecretForDm(recoveryKey)) {
+        await dm.send({ content: chunkMessage });
+      }
+      await interaction.reply(
+        embedReply(
+          successEmbed(
+            '📬 Sent to your DMs',
+            `Your backup key for **${account.accountName}** has been sent via DM.`
+          ),
+          { ephemeral: true }
+        )
+      );
+    } catch (error) {
+      logger.error('Failed to DM backup key:', error);
+      await interaction.reply(
+        embedReply(
+          warningEmbed(
+            '⚠️ Could Not Send DM',
+            `I couldn't send you a DM (DMs may be disabled). Please enable DMs from this server or run ${inlineCode('/check-dm-connectivity')} to troubleshoot.`
+          ),
+          { ephemeral: true }
+        )
+      );
+    }
     return;
   }
 

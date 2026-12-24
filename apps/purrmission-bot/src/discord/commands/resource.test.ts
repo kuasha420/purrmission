@@ -455,6 +455,40 @@ describe('resource command module', () => {
       );
       assert.ok(await repositories.resourceFields.findByResourceAndName(resourceId, 'EXISTING'));
     });
+
+    it('delivers >4KB secret containing || and backtick runs without truncation or exceeding 2000 chars', async () => {
+      const { context, services } = createContext();
+      const owner = createDiscordPrincipal('owner-big-secret');
+      const { resource } = await services.resource.createResource('Big Vault', owner);
+      const trickyValue = `${'x'.repeat(1890)}||${'`'.repeat(10)}z`.repeat(3);
+      await services.resource.createField(resource.id, 'BIG_KEY', trickyValue, owner);
+
+      const handle = createMockChatInputInteraction({
+        userId: 'owner-big-secret',
+        options: {
+          subcommandGroup: 'fields',
+          subcommand: 'get',
+          strings: { 'resource-id': resource.id, name: 'BIG_KEY' },
+        },
+      });
+      await handleResourceCommand(handle.interaction, context);
+
+      assert.match(replyContent(handle.replyCalls[0]), /Sent to your DMs/);
+      assert.ok(handle.userHandle.dmCalls.length >= 4);
+      const chunkMessages = handle.userHandle.dmCalls.slice(1);
+      const reconstructed = chunkMessages
+        .map((payload) => {
+          const text = extractDiscordText(payload);
+          assert.ok(text.length <= 2000, `DM chunk exceeded 2000 chars: ${text.length}`);
+          const match = /^(`{3,})text\n([\s\S]*)\n\1(?:\n_.*_)?$/.exec(text);
+          const spoilerMatch = /^\|\|(`{3,})text\n([\s\S]*)\n\1\|\|$/.exec(text);
+          const inner = match?.[2] ?? spoilerMatch?.[2];
+          assert.ok(inner !== undefined, `Unexpected chunk format: ${text.slice(0, 60)}`);
+          return inner;
+        })
+        .join('');
+      assert.equal(reconstructed, trickyValue);
+    });
   });
 
   describe('/resource 2fa link, unlink, get', () => {
