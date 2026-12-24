@@ -422,10 +422,19 @@ describe('Issue #124 Cross-Surface Integration & Production-SQLite Conformance G
         path.join(REPO_ROOT, 'apps', 'pawthy', 'src', 'commands', 'pull.ts'),
         'utf8'
       );
-      assert.match(pullSource, /axios\.post[\s\S]*?\/secrets\/reveal/);
-      assert.doesNotMatch(pullSource, /axios\.get(?:<[^>]*>)?\([^)]*\/secrets/);
+      const apiSource = fs.readFileSync(
+        path.join(REPO_ROOT, 'apps', 'pawthy', 'src', 'api.ts'),
+        'utf8'
+      );
+      assert.match(pullSource, /buildApiUrl\([\s\S]*?'secrets',\s*'reveal'/);
+      assert.match(pullSource, /apiClient\.post[\s\S]*?revealUrl/);
+      assert.doesNotMatch(
+        pullSource,
+        /(?:axios|apiClient)\.get(?:<[^>]*>)?\([^)]*(?:secrets|revealUrl)/
+      );
+      assert.doesNotMatch(pullSource, /\bfetch\s*\(/);
       assert.doesNotMatch(pullSource, /[?&]grantId=/);
-      assert.match(pullSource, /pawthyRequestHeaders/);
+      assert.match(apiSource, /pawthyRequestHeaders/);
     });
   });
 

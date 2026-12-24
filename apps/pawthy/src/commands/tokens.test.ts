@@ -1,11 +1,22 @@
 import { describe, it, mock, afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert';
-import axios from 'axios';
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
 import { tokensCommand } from './tokens.js';
 import { config } from '../config.js';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function getHeader(headers: HeadersInit | undefined, name: string): string {
+  if (!headers) return '';
+  return new Headers(headers).get(name) || '';
+}
 
 describe('Tokens Command', () => {
   let exitCode: number | null = null;
@@ -13,8 +24,10 @@ describe('Tokens Command', () => {
 
   beforeEach(async () => {
     exitCode = null;
+    const listSubcommand = tokensCommand.commands.find((c) => c.name() === 'list');
+    listSubcommand?.setOptionValueWithSource('json', undefined, 'default');
+    listSubcommand?.setOptionValue('json', undefined);
 
-    // Create unique temp dir
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pawthy-test-tokens-'));
 
     mock.method(process, 'cwd', () => tempDir);
@@ -69,7 +82,6 @@ describe('Tokens Command', () => {
           revokedAt: null,
           revokedReason: null,
           lastUsedAt: '2026-02-01T12:00:00.000Z',
-          // Maliciously / accidentally attached sensitive fields that must NEVER be printed
           prefix: 'paw_secret12',
           digest: 'sha256:abcd1234efgh5678',
           plaintext: 'paw_secret1234567890abcdef',
@@ -92,17 +104,14 @@ describe('Tokens Command', () => {
       let causationIdHeader = '';
 
       mock.method(
-        axios,
-        'get',
-        async (url: string, reqConfig: { headers?: Record<string, string> }) => {
-          requestedUrl = url;
-          authHeader = reqConfig?.headers?.Authorization || '';
-          correlationIdHeader = reqConfig?.headers?.['x-correlation-id'] || '';
-          causationIdHeader = reqConfig?.headers?.['x-causation-id'] || '';
-          return {
-            status: 200,
-            data: mockCredentials,
-          };
+        globalThis,
+        'fetch',
+        async (input: string | URL | Request, init?: RequestInit) => {
+          requestedUrl = String(input);
+          authHeader = getHeader(init?.headers, 'authorization');
+          correlationIdHeader = getHeader(init?.headers, 'x-correlation-id');
+          causationIdHeader = getHeader(init?.headers, 'x-causation-id');
+          return jsonResponse(mockCredentials);
         }
       );
 
@@ -125,10 +134,63 @@ describe('Tokens Command', () => {
       assert.ok(allOutput.includes('cred-uuid-2'));
       assert.ok(allOutput.includes('REVOKED (rotated)'));
 
-      // Verify strict absence of sensitive fields
       assert.ok(!allOutput.includes('paw_secret12'), 'Must never output prefix');
       assert.ok(!allOutput.includes('sha256:abcd'), 'Must never output digest');
       assert.ok(!allOutput.includes('paw_secret1234567890abcdef'), 'Must never output plaintext');
+    });
+
+    it('outputs clean JSON with --json flag and strips all sensitive fields', async () => {
+      mock.method(config, 'get', (key: string) => {
+        if (key === 'token') return 'test-token';
+        if (key === 'apiUrl') return 'http://localhost:3000';
+        return undefined;
+      });
+
+      mock.method(globalThis, 'fetch', async () =>
+        jsonResponse([
+          {
+            id: 'cred-json-1',
+            name: 'JSON Laptop',
+            type: 'PAWTHY_TOKEN',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            expiresAt: null,
+            revokedAt: null,
+            revokedReason: null,
+            lastUsedAt: null,
+            prefix: 'paw_secret_prefix',
+            digest: 'sha256:secret_digest',
+            plaintext: 'paw_secret_plaintext',
+          },
+        ])
+      );
+
+      const consoleLogs: string[] = [];
+      mock.method(console, 'log', (msg: string) => {
+        consoleLogs.push(msg);
+      });
+
+      await tokensCommand.parseAsync(['node', 'tokens', 'list', '--json']);
+
+      assert.strictEqual(consoleLogs.length, 1, 'JSON mode must emit only JSON without banners');
+      const raw = consoleLogs[0];
+      assert.ok(!raw.includes('paw_secret_prefix'));
+      assert.ok(!raw.includes('sha256:secret_digest'));
+      assert.ok(!raw.includes('paw_secret_plaintext'));
+
+      const parsed = JSON.parse(raw);
+      assert.deepStrictEqual(parsed, [
+        {
+          id: 'cred-json-1',
+          name: 'JSON Laptop',
+          type: 'PAWTHY_TOKEN',
+          status: 'ACTIVE',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          expiresAt: null,
+          revokedAt: null,
+          revokedReason: null,
+          lastUsedAt: null,
+        },
+      ]);
     });
 
     it('formats malformed or missing timestamps defensively without throwing', async () => {
@@ -138,9 +200,8 @@ describe('Tokens Command', () => {
         return undefined;
       });
 
-      mock.method(axios, 'get', async () => ({
-        status: 200,
-        data: [
+      mock.method(globalThis, 'fetch', async () =>
+        jsonResponse([
           {
             id: 'cred-malformed',
             name: 'Malformed Date Token',
@@ -151,8 +212,8 @@ describe('Tokens Command', () => {
             revokedReason: null,
             lastUsedAt: null,
           },
-        ],
-      }));
+        ])
+      );
 
       const consoleLogs: string[] = [];
       mock.method(console, 'log', (msg: string) => {
@@ -174,10 +235,7 @@ describe('Tokens Command', () => {
         return undefined;
       });
 
-      mock.method(axios, 'get', async () => ({
-        status: 200,
-        data: [],
-      }));
+      mock.method(globalThis, 'fetch', async () => jsonResponse([]));
 
       const consoleLogs: string[] = [];
       mock.method(console, 'log', (msg: string) => {
@@ -197,13 +255,7 @@ describe('Tokens Command', () => {
         return undefined;
       });
 
-      mock.method(axios, 'get', async () => {
-        const error = Object.assign(new Error('Unauthorized'), {
-          isAxiosError: true,
-          response: { status: 401, data: { error: 'unauthorized' } },
-        });
-        throw error;
-      });
+      mock.method(globalThis, 'fetch', async () => jsonResponse({ error: 'unauthorized' }, 401));
 
       const consoleErrors: string[] = [];
       mock.method(console, 'error', (msg: string) => {
@@ -221,7 +273,7 @@ describe('Tokens Command', () => {
   });
 
   describe('tokens revoke', () => {
-    it('revokes credential successfully', async () => {
+    it('revokes credential successfully with URI-encoded credentialId', async () => {
       mock.method(config, 'get', (key: string) => {
         if (key === 'token') return 'test-token';
         if (key === 'apiUrl') return 'http://localhost:3000';
@@ -233,16 +285,13 @@ describe('Tokens Command', () => {
       let correlationIdHeader = '';
 
       mock.method(
-        axios,
-        'delete',
-        async (url: string, reqConfig: { headers?: Record<string, string> }) => {
-          requestedUrl = url;
-          authHeader = reqConfig?.headers?.Authorization || '';
-          correlationIdHeader = reqConfig?.headers?.['x-correlation-id'] || '';
-          return {
-            status: 204,
-            data: null,
-          };
+        globalThis,
+        'fetch',
+        async (input: string | URL | Request, init?: RequestInit) => {
+          requestedUrl = String(input);
+          authHeader = getHeader(init?.headers, 'authorization');
+          correlationIdHeader = getHeader(init?.headers, 'x-correlation-id');
+          return new Response(null, { status: 204 });
         }
       );
 
@@ -251,14 +300,14 @@ describe('Tokens Command', () => {
         consoleLogs.push(msg);
       });
 
-      await tokensCommand.parseAsync(['node', 'tokens', 'revoke', 'cred-123']);
+      await tokensCommand.parseAsync(['node', 'tokens', 'revoke', 'cred/123']);
 
-      assert.strictEqual(requestedUrl, 'http://localhost:3000/api/auth/credentials/cred-123');
+      assert.strictEqual(requestedUrl, 'http://localhost:3000/api/auth/credentials/cred%2F123');
       assert.strictEqual(authHeader, 'Bearer test-token');
       assert.ok(correlationIdHeader.length > 0);
 
       const allOutput = consoleLogs.join('\n');
-      assert.ok(allOutput.includes('Credential cred-123 has been successfully revoked'));
+      assert.ok(allOutput.includes('Credential cred/123 has been successfully revoked'));
     });
 
     it('handles 404 when revoking non-existent credential', async () => {
@@ -268,13 +317,7 @@ describe('Tokens Command', () => {
         return undefined;
       });
 
-      mock.method(axios, 'delete', async () => {
-        const error = Object.assign(new Error('Not Found'), {
-          isAxiosError: true,
-          response: { status: 404, data: { error: 'not_found' } },
-        });
-        throw error;
-      });
+      mock.method(globalThis, 'fetch', async () => jsonResponse({ error: 'not_found' }, 404));
 
       const consoleErrors: string[] = [];
       mock.method(console, 'error', (msg: string) => {
@@ -297,13 +340,7 @@ describe('Tokens Command', () => {
         return undefined;
       });
 
-      mock.method(axios, 'delete', async () => {
-        const error = Object.assign(new Error('Forbidden'), {
-          isAxiosError: true,
-          response: { status: 403, data: { error: 'forbidden' } },
-        });
-        throw error;
-      });
+      mock.method(globalThis, 'fetch', async () => jsonResponse({ error: 'forbidden' }, 403));
 
       const consoleErrors: string[] = [];
       mock.method(console, 'error', (msg: string) => {

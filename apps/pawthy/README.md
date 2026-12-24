@@ -255,24 +255,26 @@ To manage roles, use the `/project member` command in Discord.
 
 ## Environment Variables
 
-| Variable         | Description                                                                                                       |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `PAWTHY_API_URL` | Override the Purrmission server URL (default: `https://purrmission.infra.purrfecthq.com`). Supports `.env` files. |
+| Variable         | Description                                                                                                                                                        |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PAWTHY_API_URL` | Override the Purrmission server URL (default: `https://purrmission.infra.purrfecthq.com`). Read from the shell environment only (no implicit `.env` auto-loading). |
 
 ---
 
 ## Command Reference
 
-| Command                     | Description                                                                  |
-| --------------------------- | ---------------------------------------------------------------------------- |
-| `pawthy login`              | Authenticate with Discord Device Flow                                        |
-| `pawthy init`               | Link current directory to a project/environment                              |
-| `pawthy push`               | Upload local secrets to Purrmission                                          |
-| `pawthy pull`               | Download revealed secrets to local secret file                               |
-| `pawthy tokens list`        | List user credentials and active CLI sessions (never leaks secrets/prefixes) |
-| `pawthy tokens revoke <id>` | Revoke an active credential or session                                       |
-| `pawthy --version`          | Display CLI version                                                          |
-| `pawthy --help`             | Show help                                                                    |
+| Command                             | Description                                                                                     |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `pawthy login [--local]`            | Authenticate with Discord Device Flow                                                           |
+| `pawthy logout [--local\|--global]` | Clear stored authentication tokens (clears local and global tokens by default)                  |
+| `pawthy whoami [--json]`            | Show active API URL, authentication source, and validate the current session                    |
+| `pawthy init`                       | Link current directory to a project/environment                                                 |
+| `pawthy push`                       | Upload local secrets to Purrmission (reports loaded cascading `.env*` files)                    |
+| `pawthy pull`                       | Download revealed secrets to local secret file (written atomically with mode `0600`)            |
+| `pawthy tokens list [--json]`       | List user credentials and active CLI sessions (supports `--json`; never leaks secrets/prefixes) |
+| `pawthy tokens revoke <id>`         | Revoke an active credential or session                                                          |
+| `pawthy --version`                  | Display CLI version                                                                             |
+| `pawthy --help`                     | Show help                                                                                       |
 
 ---
 

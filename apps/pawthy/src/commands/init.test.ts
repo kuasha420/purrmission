@@ -1,6 +1,5 @@
 import { describe, it, mock, afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import axios, { AxiosError, AxiosHeaders } from 'axios';
 import inquirer from 'inquirer';
 import fs from 'fs/promises';
 import path from 'path';
@@ -8,17 +7,10 @@ import os from 'os';
 import { initCommand } from './init.js';
 import { config } from '../config.js';
 
-function makeAxiosError(
-  status: number,
-  data: unknown = {},
-  message = `Request failed (${status})`
-) {
-  return new AxiosError(message, 'ERR_BAD_RESPONSE', undefined, undefined, {
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
     status,
-    statusText: String(status),
-    headers: {},
-    config: { headers: new AxiosHeaders() },
-    data,
+    headers: { 'content-type': 'application/json' },
   });
 }
 
@@ -55,19 +47,22 @@ describe('Init Command', () => {
     assert.ok(errors.some((e) => e.includes('You must be logged in')));
   });
 
-  it('discovers projects/environments and writes .pawthyrc', async () => {
+  it('discovers projects/environments with URI-encoded project IDs and writes .pawthyrc', async () => {
     mock.method(config, 'get', (key: string) => {
       if (key === 'token') return 'tok-valid';
       if (key === 'apiUrl') return 'http://localhost:3000';
       return undefined;
     });
 
-    const getMock = mock.method(axios, 'get', async (url: string) => {
+    const requestedUrls: string[] = [];
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      const url = String(input);
+      requestedUrls.push(url);
       if (url.endsWith('/api/projects')) {
-        return { data: [{ id: 'proj-1', name: 'Core' }] };
+        return jsonResponse([{ id: 'proj/1', name: 'Core' }]);
       }
-      if (url.endsWith('/api/projects/proj-1/environments')) {
-        return { data: [{ id: 'env-1', name: 'Production', slug: 'prod' }] };
+      if (url.endsWith('/api/projects/proj%2F1/environments')) {
+        return jsonResponse([{ id: 'env-1', name: 'Production', slug: 'prod' }]);
       }
       throw new Error(`Unexpected GET ${url}`);
     });
@@ -75,15 +70,19 @@ describe('Init Command', () => {
     let promptStep = 0;
     mock.method(inquirer, 'prompt', async () => {
       promptStep++;
-      if (promptStep === 1) return { projectId: 'proj-1' };
+      if (promptStep === 1) return { projectId: 'proj/1' };
       return { envId: 'env-1' };
     });
 
     await initCommand.parseAsync(['node', 'init']);
 
-    assert.strictEqual(getMock.mock.callCount(), 2);
+    assert.strictEqual(requestedUrls.length, 2);
+    assert.strictEqual(
+      requestedUrls[1],
+      'http://localhost:3000/api/projects/proj%2F1/environments'
+    );
     const written = JSON.parse(await fs.readFile(path.join(tempDir, '.pawthyrc'), 'utf8'));
-    assert.deepStrictEqual(written, { projectId: 'proj-1', envId: 'env-1' });
+    assert.deepStrictEqual(written, { projectId: 'proj/1', envId: 'env-1' });
   });
 
   it('handles 401 when fetching projects', async () => {
@@ -92,9 +91,7 @@ describe('Init Command', () => {
       if (key === 'apiUrl') return 'http://localhost:3000';
       return undefined;
     });
-    mock.method(axios, 'get', async () => {
-      throw makeAxiosError(401);
-    });
+    mock.method(globalThis, 'fetch', async () => jsonResponse({ error: 'unauthorized' }, 401));
     const errors: string[] = [];
     mock.method(console, 'error', (msg: string) => errors.push(msg));
 
@@ -112,9 +109,7 @@ describe('Init Command', () => {
       if (key === 'apiUrl') return 'http://localhost:3000';
       return undefined;
     });
-    mock.method(axios, 'get', async () => {
-      throw makeAxiosError(403);
-    });
+    mock.method(globalThis, 'fetch', async () => jsonResponse({ error: 'forbidden' }, 403));
     const errors: string[] = [];
     mock.method(console, 'error', (msg: string) => errors.push(msg));
 
@@ -132,9 +127,9 @@ describe('Init Command', () => {
       if (key === 'apiUrl') return 'http://localhost:3000';
       return undefined;
     });
-    mock.method(axios, 'get', async () => ({ data: [] }));
-    mock.method(axios, 'post', async () => {
-      throw makeAxiosError(409);
+    mock.method(globalThis, 'fetch', async (_input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === 'POST') return jsonResponse({ error: 'conflict' }, 409);
+      return jsonResponse([]);
     });
 
     let promptStep = 0;
@@ -161,12 +156,11 @@ describe('Init Command', () => {
       if (key === 'apiUrl') return 'http://localhost:3000';
       return undefined;
     });
-    mock.method(axios, 'get', async (url: string) => {
-      if (url.endsWith('/api/projects')) return { data: [{ id: 'proj-1', name: 'Core' }] };
-      return { data: [] };
-    });
-    mock.method(axios, 'post', async () => {
-      throw makeAxiosError(403);
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') return jsonResponse({ error: 'forbidden' }, 403);
+      if (url.endsWith('/api/projects')) return jsonResponse([{ id: 'proj-1', name: 'Core' }]);
+      return jsonResponse([]);
     });
 
     let promptStep = 0;

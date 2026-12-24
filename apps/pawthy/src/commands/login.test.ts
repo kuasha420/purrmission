@@ -1,20 +1,16 @@
 import { describe, it, mock, afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import axios, { AxiosError, AxiosHeaders } from 'axios';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import os from 'os';
-import { loginCommand } from './login.js';
+import { loginCommand, MAX_CONSECUTIVE_NETWORK_ERRORS } from './login.js';
 import { config } from '../config.js';
 
-function makeOAuthError(errorCode: string, status = 400) {
-  return new AxiosError(errorCode, 'ERR_BAD_RESPONSE', undefined, undefined, {
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
     status,
-    statusText: String(status),
-    headers: {},
-    config: { headers: new AxiosHeaders() },
-    data: { error: errorCode },
+    headers: { 'content-type': 'application/json' },
   });
 }
 
@@ -22,19 +18,16 @@ describe('Login Command', () => {
   let exitCode: number | null = null;
   let tempDir: string;
   let capturedDelays: number[];
-  let exitResolve: ((code: number | null) => void) | null = null;
-
-  function waitForExit(): Promise<number | null> {
-    return new Promise((resolve) => {
-      exitResolve = resolve;
-    });
-  }
+  let errors: string[];
 
   beforeEach(async () => {
     exitCode = null;
     capturedDelays = [];
-    exitResolve = null;
+    errors = [];
     tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'pawthy-test-login-'));
+
+    loginCommand.setOptionValueWithSource('local', undefined, 'default');
+    loginCommand.setOptionValue('local', undefined);
 
     mock.method(process, 'cwd', () => tempDir);
     mock.method(config, 'get', (key: string) => {
@@ -42,21 +35,20 @@ describe('Login Command', () => {
       return undefined;
     });
     mock.method(console, 'log', () => {});
-    mock.method(console, 'error', () => {});
+    mock.method(console, 'error', (msg: string) => errors.push(msg));
 
-    // Run scheduled polls immediately while recording requested backoff delays
+    // Resolve sleep immediately while recording requested backoff delays
     mock.method(globalThis, 'setTimeout', (fn: () => void, ms?: number) => {
       capturedDelays.push(ms ?? 0);
       queueMicrotask(() => {
-        void fn();
+        fn();
       });
       return {} as ReturnType<typeof setTimeout>;
     });
 
     mock.method(process, 'exit', (code?: number) => {
       exitCode = code ?? null;
-      exitResolve?.(exitCode);
-      return undefined as never;
+      throw new Error(`process.exit called with ${code}`);
     });
   });
 
@@ -65,40 +57,35 @@ describe('Login Command', () => {
     await fsp.rm(tempDir, { recursive: true, force: true });
   });
 
-  it('handles slow_down backoff, polls to success, and saves local config with 0700/0600', async () => {
+  it('handles slow_down backoff, returns cleanly without calling process.exit(0), and saves local config with 0700/0600', async () => {
     let tokenAttempts = 0;
-    mock.method(axios, 'post', async (url: string) => {
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      const url = String(input);
       if (url.endsWith('/api/auth/device/code')) {
-        return {
-          data: {
-            device_code: 'dev-code-1',
-            user_code: 'ABCD-1234',
-            verification_uri: 'http://localhost:3000/verify',
-            expires_in: 300,
-            interval: 1,
-          },
-        };
+        return jsonResponse({
+          device_code: 'dev-code-1',
+          user_code: 'ABCD-1234',
+          verification_uri: 'http://localhost:3000/verify',
+          expires_in: 300,
+          interval: 1,
+        });
       }
       if (url.endsWith('/api/auth/token')) {
         tokenAttempts++;
-        if (tokenAttempts === 1) throw makeOAuthError('authorization_pending');
-        if (tokenAttempts === 2) throw makeOAuthError('slow_down');
-        return {
-          data: {
-            access_token: 'pawthy-issued-token',
-            token_type: 'Bearer',
-            expires_in: 3600,
-          },
-        };
+        if (tokenAttempts === 1) return jsonResponse({ error: 'authorization_pending' }, 400);
+        if (tokenAttempts === 2) return jsonResponse({ error: 'slow_down' }, 400);
+        return jsonResponse({
+          access_token: 'pawthy-issued-token',
+          token_type: 'Bearer',
+          expires_in: 3600,
+        });
       }
       throw new Error(`Unexpected POST ${url}`);
     });
 
-    const exited = waitForExit();
     await loginCommand.parseAsync(['node', 'login', '--local']);
-    const code = await exited;
 
-    assert.strictEqual(code, 0);
+    assert.strictEqual(exitCode, null, 'login success should return cleanly without process.exit');
     assert.strictEqual(tokenAttempts, 3);
     assert.deepStrictEqual(capturedDelays, [1000, 1000, 6000]);
 
@@ -107,97 +94,81 @@ describe('Login Command', () => {
     const stored = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     assert.deepStrictEqual(stored, { token: 'pawthy-issued-token' });
 
-    const dirMode = fs.statSync(configDir).mode & 0o777;
-    const fileMode = fs.statSync(configPath).mode & 0o777;
-    assert.strictEqual(dirMode, 0o700);
-    assert.strictEqual(fileMode, 0o600);
+    assert.strictEqual(fs.statSync(configDir).mode & 0o777, 0o700);
+    assert.strictEqual(fs.statSync(configPath).mode & 0o777, 0o600);
   });
 
   it('exits non-zero on expired_token', async () => {
-    const errors: string[] = [];
-    mock.restoreAll();
-    mock.method(process, 'cwd', () => tempDir);
-    mock.method(config, 'get', (key: string) =>
-      key === 'apiUrl' ? 'http://localhost:3000' : undefined
-    );
-    mock.method(console, 'log', () => {});
-    mock.method(console, 'error', (msg: string) => errors.push(msg));
-    mock.method(globalThis, 'setTimeout', (fn: () => void) => {
-      queueMicrotask(() => {
-        void fn();
-      });
-      return {} as ReturnType<typeof setTimeout>;
-    });
-    mock.method(process, 'exit', (code?: number) => {
-      exitCode = code ?? null;
-      exitResolve?.(exitCode);
-      return undefined as never;
-    });
-    mock.method(axios, 'post', async (url: string) => {
-      if (url.endsWith('/api/auth/device/code')) {
-        return {
-          data: {
-            device_code: 'dev-code-2',
-            user_code: 'EFGH-5678',
-            verification_uri: 'http://localhost:3000/verify',
-            expires_in: 300,
-            interval: 1,
-          },
-        };
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      if (String(input).endsWith('/api/auth/device/code')) {
+        return jsonResponse({
+          device_code: 'dev-code-2',
+          user_code: 'EFGH-5678',
+          verification_uri: 'http://localhost:3000/verify',
+          expires_in: 300,
+          interval: 1,
+        });
       }
-      throw makeOAuthError('expired_token');
+      return jsonResponse({ error: 'expired_token' }, 400);
     });
 
-    const exited = waitForExit();
-    await loginCommand.parseAsync(['node', 'login', '--local']);
-    const code = await exited;
+    await assert.rejects(
+      () => loginCommand.parseAsync(['node', 'login', '--local']),
+      /process.exit called with 1/
+    );
 
-    assert.strictEqual(code, 1);
+    assert.strictEqual(exitCode, 1);
     assert.ok(errors.some((e) => e.includes('Session expired')));
     assert.strictEqual(fs.existsSync(path.join(tempDir, '.pawthy', 'config.json')), false);
   });
 
   it('exits non-zero on access_denied', async () => {
-    const errors: string[] = [];
-    mock.restoreAll();
-    mock.method(process, 'cwd', () => tempDir);
-    mock.method(config, 'get', (key: string) =>
-      key === 'apiUrl' ? 'http://localhost:3000' : undefined
-    );
-    mock.method(console, 'log', () => {});
-    mock.method(console, 'error', (msg: string) => errors.push(msg));
-    mock.method(globalThis, 'setTimeout', (fn: () => void) => {
-      queueMicrotask(() => {
-        void fn();
-      });
-      return {} as ReturnType<typeof setTimeout>;
-    });
-    mock.method(process, 'exit', (code?: number) => {
-      exitCode = code ?? null;
-      exitResolve?.(exitCode);
-      return undefined as never;
-    });
-    mock.method(axios, 'post', async (url: string) => {
-      if (url.endsWith('/api/auth/device/code')) {
-        return {
-          data: {
-            device_code: 'dev-code-3',
-            user_code: 'IJKL-9012',
-            verification_uri: 'http://localhost:3000/verify',
-            expires_in: 300,
-            interval: 1,
-          },
-        };
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      if (String(input).endsWith('/api/auth/device/code')) {
+        return jsonResponse({
+          device_code: 'dev-code-3',
+          user_code: 'IJKL-9012',
+          verification_uri: 'http://localhost:3000/verify',
+          expires_in: 300,
+          interval: 1,
+        });
       }
-      throw makeOAuthError('access_denied');
+      return jsonResponse({ error: 'access_denied' }, 400);
     });
 
-    const exited = waitForExit();
-    await loginCommand.parseAsync(['node', 'login', '--local']);
-    const code = await exited;
+    await assert.rejects(
+      () => loginCommand.parseAsync(['node', 'login', '--local']),
+      /process.exit called with 1/
+    );
 
-    assert.strictEqual(code, 1);
+    assert.strictEqual(exitCode, 1);
     assert.ok(errors.some((e) => e.includes('Access denied')));
     assert.strictEqual(fs.existsSync(path.join(tempDir, '.pawthy', 'config.json')), false);
+  });
+
+  it('aborts after bounded consecutive network errors during polling', async () => {
+    let tokenAttempts = 0;
+    mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      if (String(input).endsWith('/api/auth/device/code')) {
+        return jsonResponse({
+          device_code: 'dev-code-net',
+          user_code: 'NETW-0000',
+          verification_uri: 'http://localhost:3000/verify',
+          expires_in: 300,
+          interval: 1,
+        });
+      }
+      tokenAttempts++;
+      throw new TypeError('fetch failed');
+    });
+
+    await assert.rejects(
+      () => loginCommand.parseAsync(['node', 'login', '--local']),
+      /process.exit called with 1/
+    );
+
+    assert.strictEqual(exitCode, 1);
+    assert.strictEqual(tokenAttempts, MAX_CONSECUTIVE_NETWORK_ERRORS);
+    assert.ok(errors.some((e) => e.includes('consecutive network errors')));
   });
 });
