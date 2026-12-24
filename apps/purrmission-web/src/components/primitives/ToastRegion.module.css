@@ -1,0 +1,86 @@
+@layer components {
+  .region {
+    position: fixed;
+    inset-block-end: var(--space-4);
+    inset-inline-end: var(--space-4);
+    pointer-events: none;
+    max-inline-size: calc(100dvi - 2rem);
+  }
+
+  .toast {
+    position: fixed;
+    inset: auto var(--space-4) auto auto;
+    inset-block-end: calc(var(--space-4) + var(--toast-offset, 0px));
+    margin: 0;
+    padding: var(--space-3) var(--space-4);
+    inline-size: min(24rem, calc(100dvi - 2rem));
+    max-inline-size: calc(100dvi - 2rem);
+    border: 1px solid var(--color-border-strong);
+    border-inline-start-width: 3px;
+    border-radius: var(--radius-md);
+    background-color: var(--color-surface);
+    color: var(--color-ink);
+    box-shadow: var(--shadow-overlay);
+    pointer-events: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .toast:popover-open {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: start;
+    gap: var(--space-3);
+  }
+
+  .toneNeutral {
+    border-inline-start-color: var(--color-accent);
+  }
+
+  .toneApproved {
+    border-inline-start-color: var(--color-approved);
+  }
+
+  .toneDenied {
+    border-inline-start-color: var(--color-denied);
+  }
+
+  .content {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .message {
+    font-size: var(--text-sm);
+    line-height: var(--leading-body);
+    color: var(--color-ink);
+  }
+
+  .actionButton {
+    align-self: flex-start;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--color-accent);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  .closeButton {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    border-radius: var(--radius-sm);
+    color: var(--color-ink-muted);
+    transition-property: background-color, color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .closeButton:hover:not(:disabled) {
+    background-color: var(--color-surface-interactive);
+    color: var(--color-ink);
+  }
+}

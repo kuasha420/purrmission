@@ -1,0 +1,111 @@
+@layer components {
+  .trigger {
+    anchor-name: var(--popover-anchor);
+  }
+
+  .popover {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-ink);
+    overflow: visible;
+    max-inline-size: min(22rem, calc(100dvi - 2rem));
+  }
+
+  .popover::backdrop {
+    background-color: var(--color-backdrop);
+  }
+
+  .panel {
+    position: relative;
+    background-color: var(--color-surface);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-overlay);
+    padding: var(--space-2);
+    min-inline-size: 13rem;
+    max-block-size: min(24rem, calc(100dvb - 4rem));
+    overflow-y: auto;
+  }
+
+  /* Pure progressive enhancement: never set inset:auto or margin:0 outside @supports */
+  @supports (position-area: block-end) {
+    .popover {
+      position: fixed;
+      position-anchor: var(--popover-anchor);
+      inset: auto;
+      margin: 0;
+      margin-block-start: var(--space-2);
+      position-area: block-end span-inline-end;
+      position-try-fallbacks:
+        flip-block,
+        flip-inline,
+        flip-block flip-inline;
+    }
+
+    .popover[data-align='end'] {
+      position-area: block-end span-inline-start;
+    }
+
+    .popover[data-side='top'] {
+      margin-block-start: 0;
+      margin-block-end: var(--space-2);
+      position-area: block-start span-inline-end;
+    }
+
+    .popover[data-side='top'][data-align='end'] {
+      position-area: block-start span-inline-start;
+    }
+
+    .popover::backdrop {
+      background-color: transparent;
+    }
+  }
+
+  /* Anchored container query for directional arrow flip */
+  @supports (container-type: anchored) {
+    .popover {
+      container-type: anchored;
+    }
+
+    .panel::before {
+      content: '';
+      position: absolute;
+      inset-block-start: -5px;
+      inset-inline-start: 1rem;
+      inline-size: 9px;
+      block-size: 9px;
+      background-color: var(--color-surface);
+      border-inline-start: 1px solid var(--color-border-strong);
+      border-block-start: 1px solid var(--color-border-strong);
+      transform: rotate(45deg);
+    }
+
+    .popover[data-align='end'] .panel::before {
+      inset-inline-start: auto;
+      inset-inline-end: 1rem;
+    }
+
+    @container anchored(fallback: flip-block) {
+      .panel {
+        margin-block-end: var(--space-2);
+      }
+
+      .panel::before {
+        inset-block-start: auto;
+        inset-block-end: -5px;
+        border-inline-start: 0;
+        border-block-start: 0;
+        border-inline-end: 1px solid var(--color-border-strong);
+        border-block-end: 1px solid var(--color-border-strong);
+      }
+    }
+
+    @container anchored(fallback: flip-inline) {
+      .panel::before {
+        inset-inline-start: auto;
+        inset-inline-end: 1rem;
+      }
+    }
+  }
+}
