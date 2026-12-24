@@ -260,4 +260,42 @@ DATABASE_URL="file:../data/prod.db"
       );
     }
   });
+
+  it('should fail if backup key ID contains unsupported characters like colon', () => {
+    const colonIdEnv = validProdBase
+      .replace(
+        `BACKUP_ENCRYPTION_KEYS_JSON='{"backup-v1":"${'e'.repeat(64)}"}'`,
+        `BACKUP_ENCRYPTION_KEYS_JSON='{"backup:v1":"${'e'.repeat(64)}"}'`
+      )
+      .replace('BACKUP_ACTIVE_KEY_ID=backup-v1', 'BACKUP_ACTIVE_KEY_ID=backup:v1');
+    const result = runValidator(colonIdEnv);
+    assert.strictEqual(result.status, 1);
+    assert.ok(result.stderr.includes('must match /^[A-Za-z0-9._-]{1,64}$/'));
+  });
+
+  it('should fail if BACKUP_ENCRYPTION_KEYS_JSON reuses rotation or historical keys', () => {
+    const reusedExtra = `${validProdBase}
+ENCRYPTION_KEY_OLD=${'1'.repeat(64)}
+ENCRYPTION_KEY_NEW=${'2'.repeat(64)}
+AUDIT_INTEGRITY_KEYS_JSON='{"audit-old":"${'3'.repeat(64)}"}'
+OUTBOX_INTEGRITY_KEYS_JSON='{"outbox-old":"${'4'.repeat(64)}"}'
+`;
+    for (const [label, keyHex] of [
+      ['ENCRYPTION_KEY_OLD', '1'.repeat(64)],
+      ['ENCRYPTION_KEY_NEW', '2'.repeat(64)],
+      ['AUDIT_INTEGRITY_KEYS_JSON["audit-old"]', '3'.repeat(64)],
+      ['OUTBOX_INTEGRITY_KEYS_JSON["outbox-old"]', '4'.repeat(64)],
+    ] as const) {
+      const env = reusedExtra.replace(
+        `BACKUP_ENCRYPTION_KEYS_JSON='{"backup-v1":"${'e'.repeat(64)}"}'`,
+        `BACKUP_ENCRYPTION_KEYS_JSON='{"backup-v1":"${keyHex}"}'`
+      );
+      const result = runValidator(env);
+      assert.strictEqual(result.status, 1);
+      assert.ok(
+        result.stderr.includes(`must not reuse ${label}`),
+        `Expected reuse error for ${label}, got: ${result.stderr}`
+      );
+    }
+  });
 });

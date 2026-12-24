@@ -20,6 +20,7 @@ if (result.error) {
 // 3. Define Requirements using Zod
 const hex64Regex = /^[0-9a-fA-F]{64}$/;
 const keyIdRegex = /^[A-Za-z0-9._:-]{1,64}$/;
+const backupKeyIdRegex = /^[A-Za-z0-9._-]{1,64}$/;
 
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -107,6 +108,8 @@ const envSchema = z
     ENCRYPTION_KEY: z
       .string({ required_error: 'ENCRYPTION_KEY is required' })
       .regex(hex64Regex, 'ENCRYPTION_KEY must be a 64-character hexadecimal string'),
+    ENCRYPTION_KEY_OLD: z.string().optional(),
+    ENCRYPTION_KEY_NEW: z.string().optional(),
     DATABASE_URL: z
       .string({ required_error: 'DATABASE_URL is required' })
       .min(1, 'DATABASE_URL is required'),
@@ -224,11 +227,31 @@ const envSchema = z
         const forbiddenKeys = new Map();
         for (const [keyName, keyValue] of [
           ['ENCRYPTION_KEY', data.ENCRYPTION_KEY],
+          ['ENCRYPTION_KEY_OLD', data.ENCRYPTION_KEY_OLD],
+          ['ENCRYPTION_KEY_NEW', data.ENCRYPTION_KEY_NEW],
           ['AUDIT_INTEGRITY_KEY', data.AUDIT_INTEGRITY_KEY],
           ['OUTBOX_INTEGRITY_KEY', data.OUTBOX_INTEGRITY_KEY],
         ]) {
           if (typeof keyValue === 'string' && hex64Regex.test(keyValue)) {
             forbiddenKeys.set(keyValue.toLowerCase(), keyName);
+          }
+        }
+        for (const [ringName, ringRaw] of [
+          ['AUDIT_INTEGRITY_KEYS_JSON', data.AUDIT_INTEGRITY_KEYS_JSON],
+          ['OUTBOX_INTEGRITY_KEYS_JSON', data.OUTBOX_INTEGRITY_KEYS_JSON],
+        ]) {
+          if (!ringRaw || ringRaw.trim() === '') continue;
+          try {
+            const ringParsed = JSON.parse(ringRaw);
+            if (ringParsed && typeof ringParsed === 'object' && !Array.isArray(ringParsed)) {
+              for (const [ringKeyId, ringSecret] of Object.entries(ringParsed)) {
+                if (typeof ringSecret === 'string' && hex64Regex.test(ringSecret)) {
+                  forbiddenKeys.set(ringSecret.toLowerCase(), `${ringName}["${ringKeyId}"]`);
+                }
+              }
+            }
+          } catch {
+            // Invalid ring JSON is already reported by optionalHexKeyRingSchema.
           }
         }
         const entries = Object.entries(parsed);
@@ -240,7 +263,14 @@ const envSchema = z
           });
         }
         for (const [id, secret] of entries) {
-          if (!id || typeof secret !== 'string' || !hex64Regex.test(secret)) {
+          if (!backupKeyIdRegex.test(id)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
+              message: `BACKUP_ENCRYPTION_KEYS_JSON key ID "${id}" must match /^[A-Za-z0-9._-]{1,64}$/`,
+            });
+          }
+          if (typeof secret !== 'string' || !hex64Regex.test(secret)) {
             ctx.addIssue({
               code: z.ZodIssueCode.custom,
               path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
@@ -264,15 +294,20 @@ const envSchema = z
             path: ['BACKUP_ACTIVE_KEY_ID'],
             message: 'BACKUP_ACTIVE_KEY_ID is required in production',
           });
-        } else if (
-          data.BACKUP_ACTIVE_KEY_ID &&
-          !Object.prototype.hasOwnProperty.call(parsed, data.BACKUP_ACTIVE_KEY_ID)
-        ) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['BACKUP_ACTIVE_KEY_ID'],
-            message: 'BACKUP_ACTIVE_KEY_ID is absent from BACKUP_ENCRYPTION_KEYS_JSON',
-          });
+        } else if (data.BACKUP_ACTIVE_KEY_ID) {
+          if (!backupKeyIdRegex.test(data.BACKUP_ACTIVE_KEY_ID)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['BACKUP_ACTIVE_KEY_ID'],
+              message: 'BACKUP_ACTIVE_KEY_ID must match /^[A-Za-z0-9._-]{1,64}$/',
+            });
+          } else if (!Object.prototype.hasOwnProperty.call(parsed, data.BACKUP_ACTIVE_KEY_ID)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['BACKUP_ACTIVE_KEY_ID'],
+              message: 'BACKUP_ACTIVE_KEY_ID is absent from BACKUP_ENCRYPTION_KEYS_JSON',
+            });
+          }
         }
       }
     } else if (isProduction) {
