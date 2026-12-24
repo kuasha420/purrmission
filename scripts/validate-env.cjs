@@ -18,24 +18,323 @@ if (result.error) {
 }
 
 // 3. Define Requirements using Zod
-const envSchema = z.object({
-  DISCORD_BOT_TOKEN: z
-    .string({ required_error: 'DISCORD_BOT_TOKEN is required' })
-    .min(1, 'DISCORD_BOT_TOKEN is required'),
-  DISCORD_CLIENT_ID: z
-    .string({ required_error: 'DISCORD_CLIENT_ID is required' })
-    .min(1, 'DISCORD_CLIENT_ID is required'),
-  DISCORD_GUILD_ID: z
-    .string({ required_error: 'DISCORD_GUILD_ID is required' })
-    .min(1, 'DISCORD_GUILD_ID is required'),
-  ENCRYPTION_KEY: z
-    .string({ required_error: 'ENCRYPTION_KEY is required' })
-    .regex(/^[0-9a-fA-F]{64}$/, 'ENCRYPTION_KEY must be a 64-character hexadecimal string'),
-  DATABASE_URL: z
-    .string({ required_error: 'DATABASE_URL is required' })
-    .min(1, 'DATABASE_URL is required'),
-  APP_PORT: z.coerce.number().optional().default(3000),
-});
+const hex64Regex = /^[0-9a-fA-F]{64}$/;
+const keyIdRegex = /^[A-Za-z0-9._:-]{1,64}$/;
+const backupKeyIdRegex = /^[A-Za-z0-9._-]{1,64}$/;
+
+const isProduction = process.env.NODE_ENV === 'production';
+
+function parseJsonObject(raw, label, ctx, issuePath) {
+  const pathOption = issuePath ? { path: issuePath } : {};
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      ...pathOption,
+      message: `${label} must be valid JSON`,
+    });
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      ...pathOption,
+      message: `${label} must be a JSON object keyed by stable key ID`,
+    });
+    return null;
+  }
+  return parsed;
+}
+
+const optionalHexKeySchema = (label) =>
+  z
+    .string()
+    .optional()
+    .superRefine((val, ctx) => {
+      if (val === undefined || val === '') {
+        if (isProduction) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `${label} is required in production and must be a 64-character hexadecimal string`,
+          });
+        }
+        return;
+      }
+      if (!hex64Regex.test(val)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${label} must be a 64-character hexadecimal string`,
+        });
+      }
+    });
+
+const optionalHexKeyRingSchema = (label) =>
+  z
+    .string()
+    .optional()
+    .superRefine((val, ctx) => {
+      if (val === undefined || val === '') return;
+      const parsed = parseJsonObject(val, label, ctx);
+      if (!parsed) return;
+      for (const [id, secret] of Object.entries(parsed)) {
+        if (!keyIdRegex.test(id)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `${label} contains invalid key ID "${id}"`,
+          });
+        }
+        if (typeof secret !== 'string' || !hex64Regex.test(secret)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `${label}["${id}"] must be a 64-character hexadecimal string`,
+          });
+        }
+      }
+    });
+
+const envSchema = z
+  .object({
+    DISCORD_BOT_TOKEN: z
+      .string({ required_error: 'DISCORD_BOT_TOKEN is required' })
+      .min(1, 'DISCORD_BOT_TOKEN is required'),
+    DISCORD_CLIENT_ID: z
+      .string({ required_error: 'DISCORD_CLIENT_ID is required' })
+      .min(1, 'DISCORD_CLIENT_ID is required'),
+    DISCORD_GUILD_ID: z
+      .string({ required_error: 'DISCORD_GUILD_ID is required' })
+      .min(1, 'DISCORD_GUILD_ID is required'),
+    ENCRYPTION_KEY: z
+      .string({ required_error: 'ENCRYPTION_KEY is required' })
+      .regex(hex64Regex, 'ENCRYPTION_KEY must be a 64-character hexadecimal string'),
+    ENCRYPTION_KEY_OLD: z.string().optional(),
+    ENCRYPTION_KEY_NEW: z.string().optional(),
+    DATABASE_URL: z
+      .string({ required_error: 'DATABASE_URL is required' })
+      .min(1, 'DATABASE_URL is required'),
+    APP_PORT: z.coerce.number().optional().default(3000),
+    CREDENTIAL_HMAC_KEYS_JSON: z.string().optional(),
+    CREDENTIAL_HMAC_ACTIVE_KEY_ID: z.string().optional(),
+    CREDENTIAL_HMAC_KEYS: z.string().optional(),
+    AUDIT_INTEGRITY_KEY: optionalHexKeySchema('AUDIT_INTEGRITY_KEY'),
+    AUDIT_INTEGRITY_KEYS_JSON: optionalHexKeyRingSchema('AUDIT_INTEGRITY_KEYS_JSON'),
+    OUTBOX_INTEGRITY_KEY: optionalHexKeySchema('OUTBOX_INTEGRITY_KEY'),
+    OUTBOX_INTEGRITY_KEYS_JSON: optionalHexKeyRingSchema('OUTBOX_INTEGRITY_KEYS_JSON'),
+    AUDIT_RETENTION_DAYS: z.string().optional(),
+    BACKUP_ENCRYPTION_KEYS_JSON: z.string().optional(),
+    BACKUP_ACTIVE_KEY_ID: z.string().optional(),
+    BACKUP_OFFSITE_DIR: z.string().optional(),
+  })
+  .superRefine((data, ctx) => {
+    // Credential HMAC key ring validation
+    if (data.CREDENTIAL_HMAC_KEYS_JSON && data.CREDENTIAL_HMAC_KEYS_JSON.trim() !== '') {
+      const parsed = parseJsonObject(
+        data.CREDENTIAL_HMAC_KEYS_JSON,
+        'CREDENTIAL_HMAC_KEYS_JSON',
+        ctx,
+        ['CREDENTIAL_HMAC_KEYS_JSON']
+      );
+      if (parsed) {
+        const entries = Object.entries(parsed);
+        if (entries.length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['CREDENTIAL_HMAC_KEYS_JSON'],
+            message: 'CREDENTIAL_HMAC_KEYS_JSON must contain at least one key',
+          });
+        }
+        for (const [id, secret] of entries) {
+          if (!id || typeof secret !== 'string' || Buffer.byteLength(secret, 'utf8') < 32) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['CREDENTIAL_HMAC_KEYS_JSON'],
+              message:
+                'CREDENTIAL_HMAC_KEYS_JSON key IDs must be non-empty and secrets at least 32 bytes',
+            });
+          }
+        }
+        if (isProduction && !data.CREDENTIAL_HMAC_ACTIVE_KEY_ID) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['CREDENTIAL_HMAC_ACTIVE_KEY_ID'],
+            message: 'CREDENTIAL_HMAC_ACTIVE_KEY_ID is required in production',
+          });
+        } else if (
+          data.CREDENTIAL_HMAC_ACTIVE_KEY_ID &&
+          !Object.prototype.hasOwnProperty.call(parsed, data.CREDENTIAL_HMAC_ACTIVE_KEY_ID)
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['CREDENTIAL_HMAC_ACTIVE_KEY_ID'],
+            message: 'CREDENTIAL_HMAC_ACTIVE_KEY_ID is absent from CREDENTIAL_HMAC_KEYS_JSON',
+          });
+        }
+      }
+    } else if (isProduction) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['CREDENTIAL_HMAC_KEYS_JSON'],
+        message: 'CREDENTIAL_HMAC_KEYS_JSON is required in production',
+      });
+    }
+
+    // Purpose separation between audit and outbox integrity keys
+    if (
+      data.AUDIT_INTEGRITY_KEY &&
+      data.OUTBOX_INTEGRITY_KEY &&
+      hex64Regex.test(data.AUDIT_INTEGRITY_KEY) &&
+      hex64Regex.test(data.OUTBOX_INTEGRITY_KEY) &&
+      data.AUDIT_INTEGRITY_KEY.toLowerCase() === data.OUTBOX_INTEGRITY_KEY.toLowerCase()
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['OUTBOX_INTEGRITY_KEY'],
+        message: 'AUDIT_INTEGRITY_KEY and OUTBOX_INTEGRITY_KEY must be purpose-separated',
+      });
+    }
+
+    // Retention days validation (required positive int in production)
+    const rawRetention = data.AUDIT_RETENTION_DAYS;
+    if (rawRetention === undefined || rawRetention.trim() === '') {
+      if (isProduction) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['AUDIT_RETENTION_DAYS'],
+          message: 'AUDIT_RETENTION_DAYS is required in production',
+        });
+      }
+    } else {
+      const parsedRetention = Number(rawRetention);
+      if (!Number.isInteger(parsedRetention) || parsedRetention < 1 || parsedRetention > 3650) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['AUDIT_RETENTION_DAYS'],
+          message: 'AUDIT_RETENTION_DAYS must be an integer between 1 and 3650',
+        });
+      }
+    }
+
+    // Backup encryption key ring validation
+    if (data.BACKUP_ENCRYPTION_KEYS_JSON && data.BACKUP_ENCRYPTION_KEYS_JSON.trim() !== '') {
+      const parsed = parseJsonObject(
+        data.BACKUP_ENCRYPTION_KEYS_JSON,
+        'BACKUP_ENCRYPTION_KEYS_JSON',
+        ctx,
+        ['BACKUP_ENCRYPTION_KEYS_JSON']
+      );
+      if (parsed) {
+        const forbiddenKeys = new Map();
+        for (const [keyName, keyValue] of [
+          ['ENCRYPTION_KEY', data.ENCRYPTION_KEY],
+          ['ENCRYPTION_KEY_OLD', data.ENCRYPTION_KEY_OLD],
+          ['ENCRYPTION_KEY_NEW', data.ENCRYPTION_KEY_NEW],
+          ['AUDIT_INTEGRITY_KEY', data.AUDIT_INTEGRITY_KEY],
+          ['OUTBOX_INTEGRITY_KEY', data.OUTBOX_INTEGRITY_KEY],
+        ]) {
+          if (typeof keyValue === 'string' && hex64Regex.test(keyValue)) {
+            forbiddenKeys.set(keyValue.toLowerCase(), keyName);
+          }
+        }
+        for (const [ringName, ringRaw] of [
+          ['AUDIT_INTEGRITY_KEYS_JSON', data.AUDIT_INTEGRITY_KEYS_JSON],
+          ['OUTBOX_INTEGRITY_KEYS_JSON', data.OUTBOX_INTEGRITY_KEYS_JSON],
+        ]) {
+          if (!ringRaw || ringRaw.trim() === '') continue;
+          try {
+            const ringParsed = JSON.parse(ringRaw);
+            if (ringParsed && typeof ringParsed === 'object' && !Array.isArray(ringParsed)) {
+              for (const [ringKeyId, ringSecret] of Object.entries(ringParsed)) {
+                if (typeof ringSecret === 'string' && hex64Regex.test(ringSecret)) {
+                  forbiddenKeys.set(ringSecret.toLowerCase(), `${ringName}["${ringKeyId}"]`);
+                }
+              }
+            }
+          } catch {
+            // Invalid ring JSON is already reported by optionalHexKeyRingSchema.
+          }
+        }
+        const entries = Object.entries(parsed);
+        if (entries.length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
+            message: 'BACKUP_ENCRYPTION_KEYS_JSON must contain at least one key',
+          });
+        }
+        for (const [id, secret] of entries) {
+          if (!backupKeyIdRegex.test(id)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
+              message: `BACKUP_ENCRYPTION_KEYS_JSON key ID "${id}" must match /^[A-Za-z0-9._-]{1,64}$/`,
+            });
+          }
+          if (typeof secret !== 'string' || !hex64Regex.test(secret)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
+              message:
+                'BACKUP_ENCRYPTION_KEYS_JSON key IDs must be non-empty and values 64-character hexadecimal strings',
+            });
+          } else {
+            const reused = forbiddenKeys.get(secret.toLowerCase());
+            if (reused) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
+                message: `BACKUP_ENCRYPTION_KEYS_JSON key "${id}" must not reuse ${reused}`,
+              });
+            }
+          }
+        }
+        if (isProduction && !data.BACKUP_ACTIVE_KEY_ID) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['BACKUP_ACTIVE_KEY_ID'],
+            message: 'BACKUP_ACTIVE_KEY_ID is required in production',
+          });
+        } else if (data.BACKUP_ACTIVE_KEY_ID) {
+          if (!backupKeyIdRegex.test(data.BACKUP_ACTIVE_KEY_ID)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['BACKUP_ACTIVE_KEY_ID'],
+              message: 'BACKUP_ACTIVE_KEY_ID must match /^[A-Za-z0-9._-]{1,64}$/',
+            });
+          } else if (!Object.prototype.hasOwnProperty.call(parsed, data.BACKUP_ACTIVE_KEY_ID)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['BACKUP_ACTIVE_KEY_ID'],
+              message: 'BACKUP_ACTIVE_KEY_ID is absent from BACKUP_ENCRYPTION_KEYS_JSON',
+            });
+          }
+        }
+      }
+    } else if (isProduction) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
+        message: 'BACKUP_ENCRYPTION_KEYS_JSON is required in production',
+      });
+    }
+
+    const trimmedOffsiteDir = data.BACKUP_OFFSITE_DIR?.trim();
+    if (!trimmedOffsiteDir) {
+      if (isProduction) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['BACKUP_OFFSITE_DIR'],
+          message: 'BACKUP_OFFSITE_DIR is required in production',
+        });
+      }
+    } else if (!path.isAbsolute(trimmedOffsiteDir)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['BACKUP_OFFSITE_DIR'],
+        message: 'BACKUP_OFFSITE_DIR must be an absolute path',
+      });
+    }
+  });
 
 // 4. Validate Environment
 const validation = envSchema.safeParse(process.env);
@@ -43,6 +342,9 @@ const validation = envSchema.safeParse(process.env);
 if (!validation.success) {
   console.error('❌ CRITICAL: Invalid environment configuration:');
   const formatted = validation.error.format();
+  if (Array.isArray(formatted._errors) && formatted._errors.length > 0) {
+    formatted._errors.forEach((msg) => console.error(`   - ${msg}`));
+  }
   Object.keys(formatted).forEach((key) => {
     if (key === '_errors') return;
     if (formatted[key] && formatted[key]._errors && formatted[key]._errors.length > 0) {
