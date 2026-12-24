@@ -12,10 +12,17 @@ import { DomainPortsImpl } from './ports_impl.js';
 
 describe('required current-surface audit coverage', () => {
   it('routes Discord field mutations through the audited resource service', () => {
-    const source = readFileSync(
-      new URL('../discord/commands/resource.ts', import.meta.url),
-      'utf8'
-    );
+    const resourceDir = [
+      '../discord/commands/resource.ts',
+      '../discord/commands/resource/helpers.ts',
+      '../discord/commands/resource/subcommands/register.ts',
+      '../discord/commands/resource/subcommands/list.ts',
+      '../discord/commands/resource/subcommands/fields.ts',
+      '../discord/commands/resource/subcommands/totp.ts',
+    ];
+    const source = resourceDir
+      .map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'))
+      .join('\n');
     assert.doesNotMatch(source, /resourceFields\.(?:create|delete)\s*\(/);
     assert.match(source, /services\.resource\.createField\s*\(/);
     assert.match(source, /services\.resource\.deleteField\s*\(/);
