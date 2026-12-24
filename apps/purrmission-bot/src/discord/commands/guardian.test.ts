@@ -1,85 +1,33 @@
 import { describe, it, beforeEach } from 'node:test';
-import assert from 'node:assert';
-import { handleGuardianCommand } from './guardian.js';
+import assert from 'node:assert/strict';
+import { createMockChatInputInteraction, createMockUser } from '../../test/discordMock.js';
 import type { CommandContext } from './context.js';
-import type {
-  ChatInputCommandInteraction,
-  CommandInteractionOptionResolver,
-  User,
-  CacheType,
-} from 'discord.js';
+import { handleGuardianCommand } from './guardian.js';
 
-interface MockServices {
-  resource: {
-    addGuardian: (
-      resourceId: string,
-      userId: string,
-      actorId: string
-    ) => Promise<{ success: boolean; guardian?: { id: string; role: string } }>;
-    removeGuardian: (
-      resourceId: string,
-      actorId: string,
-      targetUserId: string
-    ) => Promise<{ success: boolean; error?: string }>;
-    listGuardians: (
-      resourceId: string,
-      actorId: string
-    ) => Promise<{
-      success: boolean;
-      guardians?: { discordUserId: string; role: string }[];
-      error?: string;
-    }>;
-  };
+function replyContent(payload: unknown): string {
+  if (typeof payload === 'string') return payload;
+  if (payload && typeof payload === 'object' && 'content' in payload) {
+    return String((payload as { content?: unknown }).content ?? '');
+  }
+  return '';
 }
 
 describe('handleGuardianCommand', () => {
-  let mockInteraction: Partial<ChatInputCommandInteraction>;
-  let mockOptions: CommandInteractionOptionResolver<CacheType>;
   let mockContext: CommandContext;
-  let addGuardianCalls: { resourceId: string; userId: string; actorId: string }[] = [];
-  let removeGuardianCalls: { resourceId: string; targetUserId: string; actorId: string }[] = [];
-  let listGuardiansCalls: { resourceId: string; actorId: string }[] = [];
-  let replyCalls: unknown[] = [];
+  let addGuardianCalls: { resourceId: string; userId: string; actorId: string }[];
+  let removeGuardianCalls: { resourceId: string; targetUserId: string; actorId: string }[];
+  let listGuardiansCalls: { resourceId: string; actorId: string }[];
 
   beforeEach(() => {
     addGuardianCalls = [];
     removeGuardianCalls = [];
     listGuardiansCalls = [];
-    replyCalls = [];
-
-    mockOptions = {
-      getSubcommandGroup: ((_required?: boolean) => {
-        return null; // overridden
-      }) as CommandInteractionOptionResolver['getSubcommandGroup'],
-      getSubcommand: ((_required?: boolean) => {
-        return null; // overridden
-      }) as CommandInteractionOptionResolver['getSubcommand'],
-      getString: ((name: string) => {
-        if (name === 'resource-id') return 'res-123';
-        return null;
-      }) as CommandInteractionOptionResolver['getString'],
-      getUser: ((name: string) => {
-        if (name === 'user') return { id: 'target-user-id', tag: 'Tag#1234' } as User;
-        return null;
-      }) as CommandInteractionOptionResolver['getUser'],
-    } as CommandInteractionOptionResolver<CacheType>;
-
-    mockInteraction = {
-      commandName: 'guardian',
-      user: { id: 'caller-id' } as User,
-      options: mockOptions,
-      reply: ((options: unknown) => {
-        replyCalls.push(options);
-        return Promise.resolve(null as unknown); // Return unknown enabling cast to InteractionCallbackResponse if needed, but for void return in test it's fine
-      }) as unknown as ChatInputCommandInteraction['reply'],
-    } as unknown as ChatInputCommandInteraction;
 
     mockContext = {
       services: {
         resource: {
           addGuardian: async (resourceId: string, userId: string, actorId: string) => {
             addGuardianCalls.push({ resourceId, userId, actorId });
-            // simulate success so handleAddGuardian completes
             return { success: true, guardian: { id: 'g-1', role: 'GUARDIAN' } };
           },
           removeGuardian: async (resourceId: string, actorId: string, targetUserId: string) => {
@@ -97,112 +45,75 @@ describe('handleGuardianCommand', () => {
             };
           },
         },
-      } as unknown as MockServices,
+      },
       repositories: {},
     } as unknown as CommandContext;
   });
 
-  it('should route /guardian add to handleAddGuardian logic', async () => {
-    // Setup
-    mockOptions.getSubcommand = () => 'add';
-
-    // Execute
-    await handleGuardianCommand(mockInteraction as ChatInputCommandInteraction, mockContext);
-
-    // Verify that the service method invoked by handleAddGuardian was called
-    assert.strictEqual(addGuardianCalls.length, 1);
-    assert.deepStrictEqual(addGuardianCalls[0], {
-      resourceId: 'res-123',
-      userId: 'target-user-id',
-      actorId: 'caller-id',
+  function makeInteraction(options: {
+    commandName?: string;
+    subcommandGroup?: string | null;
+    subcommand: string;
+  }) {
+    const targetUser = createMockUser({ id: 'target-user-id', tag: 'Tag#1234' }).user;
+    return createMockChatInputInteraction({
+      commandName: options.commandName ?? 'guardian',
+      userId: 'caller-id',
+      options: {
+        subcommandGroup: options.subcommandGroup ?? null,
+        subcommand: options.subcommand,
+        strings: { 'resource-id': 'res-123' },
+        users: { user: targetUser },
+      },
     });
+  }
 
-    // Also verify the success reply from handleAddGuardian to be sure
-    assert.ok(replyCalls.length > 0);
-    assert.ok(
-      (replyCalls[0] as { content: string }).content.includes('Guardian added successfully')
-    );
+  it('routes /guardian add, remove, and list', async () => {
+    const add = makeInteraction({ subcommand: 'add' });
+    await handleGuardianCommand(add.interaction, mockContext);
+    assert.deepEqual(addGuardianCalls, [
+      { resourceId: 'res-123', userId: 'target-user-id', actorId: 'caller-id' },
+    ]);
+    assert.match(replyContent(add.replyCalls[0]), /Guardian added successfully/);
+
+    const remove = makeInteraction({ subcommand: 'remove' });
+    await handleGuardianCommand(remove.interaction, mockContext);
+    assert.deepEqual(removeGuardianCalls, [
+      { resourceId: 'res-123', targetUserId: 'target-user-id', actorId: 'caller-id' },
+    ]);
+    assert.match(replyContent(remove.replyCalls[0]), /Removed/);
+
+    const list = makeInteraction({ subcommand: 'list' });
+    await handleGuardianCommand(list.interaction, mockContext);
+    assert.deepEqual(listGuardiansCalls, [{ resourceId: 'res-123', actorId: 'caller-id' }]);
+    assert.match(replyContent(list.replyCalls[0]), /Guardians for/);
   });
 
-  it('should route /guardian remove to handleRemoveGuardian logic', async () => {
-    // Setup
-    mockOptions.getSubcommand = () => 'remove';
-
-    // Execute
-    await handleGuardianCommand(mockInteraction as ChatInputCommandInteraction, mockContext);
-
-    // Verify routing (service called)
-    assert.strictEqual(removeGuardianCalls.length, 1);
-    assert.deepStrictEqual(removeGuardianCalls[0], {
-      resourceId: 'res-123',
-      targetUserId: 'target-user-id',
-      actorId: 'caller-id',
+  it('routes /purrmission guardian remove and list', async () => {
+    const remove = makeInteraction({
+      commandName: 'purrmission',
+      subcommandGroup: 'guardian',
+      subcommand: 'remove',
     });
+    await handleGuardianCommand(remove.interaction, mockContext);
+    assert.equal(removeGuardianCalls.length, 1);
+    assert.match(replyContent(remove.replyCalls[0]), /Removed/);
 
-    // Verify success reply
-    assert.ok(replyCalls.length > 0);
-    assert.ok((replyCalls[0] as { content: string }).content.includes('Removed'));
-  });
-
-  it('should route /guardian list to handleListGuardians logic', async () => {
-    // Setup
-    mockOptions.getSubcommand = () => 'list';
-
-    // Execute
-    await handleGuardianCommand(mockInteraction as ChatInputCommandInteraction, mockContext);
-
-    // Verify routing
-    assert.strictEqual(listGuardiansCalls.length, 1);
-    assert.deepStrictEqual(listGuardiansCalls[0], { resourceId: 'res-123', actorId: 'caller-id' });
-
-    // Verify success reply (list output)
-    assert.ok(replyCalls.length > 0);
-    assert.ok((replyCalls[0] as { content: string }).content.includes('Guardians for'));
-  });
-
-  it('should route /purrmission guardian remove to handleRemoveGuardian logic', async () => {
-    mockInteraction.commandName = 'purrmission';
-    mockOptions.getSubcommandGroup = () => 'guardian';
-    mockOptions.getSubcommand = () => 'remove';
-
-    await handleGuardianCommand(mockInteraction as ChatInputCommandInteraction, mockContext);
-
-    assert.strictEqual(removeGuardianCalls.length, 1);
-    assert.deepStrictEqual(removeGuardianCalls[0], {
-      resourceId: 'res-123',
-      targetUserId: 'target-user-id',
-      actorId: 'caller-id',
+    const list = makeInteraction({
+      commandName: 'purrmission',
+      subcommandGroup: 'guardian',
+      subcommand: 'list',
     });
-    assert.ok(replyCalls.length > 0);
-    assert.ok((replyCalls[0] as { content: string }).content.includes('Removed'));
+    await handleGuardianCommand(list.interaction, mockContext);
+    assert.equal(listGuardiansCalls.length, 1);
+    assert.match(replyContent(list.replyCalls[0]), /Guardians for/);
   });
 
-  it('should route /purrmission guardian list to handleListGuardians logic', async () => {
-    mockInteraction.commandName = 'purrmission';
-    mockOptions.getSubcommandGroup = () => 'guardian';
-    mockOptions.getSubcommand = () => 'list';
-
-    await handleGuardianCommand(mockInteraction as ChatInputCommandInteraction, mockContext);
-
-    assert.strictEqual(listGuardiansCalls.length, 1);
-    assert.deepStrictEqual(listGuardiansCalls[0], { resourceId: 'res-123', actorId: 'caller-id' });
-    assert.ok(replyCalls.length > 0);
-    assert.ok((replyCalls[0] as { content: string }).content.includes('Guardians for'));
-  });
-
-  it('should show error for unknown guardian subcommand', async () => {
-    // Setup
-    mockOptions.getSubcommand = () => 'unknown_cmd';
-
-    // Execute
-    await handleGuardianCommand(mockInteraction as ChatInputCommandInteraction, mockContext);
-
-    // Verify service not called
-    assert.strictEqual(addGuardianCalls.length, 0);
-    assert.strictEqual(removeGuardianCalls.length, 0);
-
-    // Verify unsupported subcommand reply
-    assert.ok(replyCalls.length > 0);
-    assert.ok((replyCalls[0] as { content: string }).content.includes('Unknown subcommand'));
+  it('shows error for unknown guardian subcommand', async () => {
+    const unknown = makeInteraction({ subcommand: 'unknown_cmd' });
+    await handleGuardianCommand(unknown.interaction, mockContext);
+    assert.equal(addGuardianCalls.length, 0);
+    assert.equal(removeGuardianCalls.length, 0);
+    assert.match(replyContent(unknown.replyCalls[0]), /Unknown subcommand/);
   });
 });

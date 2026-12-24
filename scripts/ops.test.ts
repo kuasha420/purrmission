@@ -6,7 +6,6 @@ import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
-import { env } from '../apps/purrmission-bot/src/config/env.js';
 import {
   classifyMigrationDatabaseTables,
   runMigrationPreflight,
@@ -15,42 +14,86 @@ import {
 import { selectCanonicalGuardianRow } from './reconcile-guardians-owners.js';
 
 describe('Operations Scripts', () => {
-  let dummyDbCreated = false;
-  let resolvedDbPath = '';
   const temporaryDirectories: string[] = [];
+  let preInvariantTemplateNoHistory = '';
+  let preInvariantTemplateWithHistory = '';
+  let freshDeployedTemplate = '';
 
-  before(() => {
-    // Find where the script thinks the DB is
-    const dbUrl = env.DATABASE_URL;
-    if (dbUrl.startsWith('file:')) {
-      let dbPath = dbUrl.replace(/^file:/, '');
-      if (dbPath.startsWith('///')) {
-        dbPath = dbPath.slice(2);
-      } else if (dbPath.startsWith('//')) {
-        dbPath = dbPath.slice(1);
-      }
-      dbPath = dbPath.split('?')[0];
+  const applySqlToFile = (databasePath: string, sql: string): void => {
+    execFileSync('sqlite3', ['-bail', databasePath], { input: sql });
+  };
 
-      resolvedDbPath = path.resolve(process.cwd(), dbPath);
-      const dir = path.dirname(resolvedDbPath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      if (!fs.existsSync(resolvedDbPath)) {
-        fs.writeFileSync(resolvedDbPath, 'dummy data');
-        dummyDbCreated = true;
+  const buildPreInvariantTemplate = (
+    databasePath: string,
+    recordMigrationHistory: boolean
+  ): void => {
+    const sourceMigrationsRoot = path.join(process.cwd(), 'prisma', 'migrations');
+    if (recordMigrationHistory) {
+      applySqlToFile(
+        databasePath,
+        `CREATE TABLE "_prisma_migrations" (
+           "id" TEXT PRIMARY KEY NOT NULL,
+           "checksum" TEXT NOT NULL,
+           "finished_at" DATETIME,
+           "migration_name" TEXT NOT NULL,
+           "logs" TEXT,
+           "rolled_back_at" DATETIME,
+           "started_at" DATETIME NOT NULL DEFAULT current_timestamp,
+           "applied_steps_count" INTEGER UNSIGNED NOT NULL DEFAULT 0
+         );`
+      );
+    }
+    const migrations = fs
+      .readdirSync(sourceMigrationsRoot)
+      .filter((name) => name < '20260724110100_guardian_assignment_invariant')
+      .sort();
+    for (const migration of migrations) {
+      const sql = fs.readFileSync(
+        path.join(sourceMigrationsRoot, migration, 'migration.sql'),
+        'utf8'
+      );
+      applySqlToFile(databasePath, sql);
+      if (recordMigrationHistory) {
+        const checksum = createHash('sha256').update(sql).digest('hex');
+        applySqlToFile(
+          databasePath,
+          `INSERT INTO "_prisma_migrations"
+             ("id", "checksum", "finished_at", "migration_name", "started_at", "applied_steps_count")
+           VALUES
+             ('fixture-${migration}', '${checksum}', CURRENT_TIMESTAMP, '${migration}', CURRENT_TIMESTAMP, 1);`
+        );
       }
     }
+  };
+
+  before(() => {
+    const templateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'purrmission-ops-templates-'));
+    temporaryDirectories.push(templateRoot);
+
+    preInvariantTemplateNoHistory = path.join(templateRoot, 'pre-no-history.db');
+    preInvariantTemplateWithHistory = path.join(templateRoot, 'pre-with-history.db');
+    freshDeployedTemplate = path.join(templateRoot, 'fresh-deployed.db');
+
+    buildPreInvariantTemplate(preInvariantTemplateNoHistory, false);
+    buildPreInvariantTemplate(preInvariantTemplateWithHistory, true);
+    applySqlToFile(freshDeployedTemplate, 'VACUUM;');
+    const deployResult = spawnSync(
+      process.execPath,
+      ['--import', 'tsx', 'scripts/deploy-migrations.ts'],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, DATABASE_URL: `file:${freshDeployedTemplate}` },
+        encoding: 'utf8',
+      }
+    );
+    assert.equal(
+      deployResult.status,
+      0,
+      `Template deploy failed:\n${deployResult.stdout}\n${deployResult.stderr}`
+    );
   });
 
   after(() => {
-    if (dummyDbCreated && resolvedDbPath && fs.existsSync(resolvedDbPath)) {
-      try {
-        fs.unlinkSync(resolvedDbPath);
-      } catch {
-        // ignore
-      }
-    }
     for (const directory of temporaryDirectories) {
       fs.rmSync(directory, { recursive: true, force: true });
     }
@@ -220,47 +263,14 @@ describe('Operations Scripts', () => {
       databasePath: string,
       recordMigrationHistory = false
     ): void => {
-      const sourceMigrationsRoot = path.join(process.cwd(), 'prisma', 'migrations');
-      if (recordMigrationHistory) {
-        applySql(
-          databasePath,
-          `CREATE TABLE "_prisma_migrations" (
-             "id" TEXT PRIMARY KEY NOT NULL,
-             "checksum" TEXT NOT NULL,
-             "finished_at" DATETIME,
-             "migration_name" TEXT NOT NULL,
-             "logs" TEXT,
-             "rolled_back_at" DATETIME,
-             "started_at" DATETIME NOT NULL DEFAULT current_timestamp,
-             "applied_steps_count" INTEGER UNSIGNED NOT NULL DEFAULT 0
-           );`
-        );
-      }
-      const migrations = fs
-        .readdirSync(sourceMigrationsRoot)
-        .filter((name) => name < '20260724110100_guardian_assignment_invariant')
-        .sort();
-      for (const migration of migrations) {
-        const sql = fs.readFileSync(
-          path.join(sourceMigrationsRoot, migration, 'migration.sql'),
-          'utf8'
-        );
-        applySql(databasePath, sql);
-        if (recordMigrationHistory) {
-          const checksum = createHash('sha256').update(sql).digest('hex');
-          applySql(
-            databasePath,
-            `INSERT INTO "_prisma_migrations"
-               ("id", "checksum", "finished_at", "migration_name", "started_at", "applied_steps_count")
-             VALUES
-               ('fixture-${migration}', '${checksum}', CURRENT_TIMESTAMP, '${migration}', CURRENT_TIMESTAMP, 1);`
-          );
-        }
-      }
+      const source = recordMigrationHistory
+        ? preInvariantTemplateWithHistory
+        : preInvariantTemplateNoHistory;
+      fs.copyFileSync(source, databasePath);
     };
 
     const runSupportedDeploy = (databasePath: string) =>
-      spawnSync('pnpm', ['prisma:deploy'], {
+      spawnSync(process.execPath, ['--import', 'tsx', 'scripts/deploy-migrations.ts'], {
         cwd: process.cwd(),
         env: { ...process.env, DATABASE_URL: `file:${databasePath}` },
         encoding: 'utf8',
@@ -621,7 +631,7 @@ describe('Operations Scripts', () => {
 
       // Post-hardening resume with only the legacy three-table stage (ApprovalRequest already migrated)
       const postMigrationDb = createTemporaryDatabase('legacy-three-table-post');
-      assert.equal(runSupportedDeploy(postMigrationDb).status, 0);
+      fs.copyFileSync(freshDeployedTemplate, postMigrationDb);
       applySql(
         postMigrationDb,
         `CREATE TABLE "_purrmission_stage_Project" AS SELECT * FROM "Project" WHERE 0;
@@ -659,7 +669,7 @@ describe('Operations Scripts', () => {
 
     it('fails closed when any seed-bearing recovery stage table is residual by itself', () => {
       const databasePath = createTemporaryDatabase('partial-stage');
-      assert.equal(runSupportedDeploy(databasePath).status, 0);
+      fs.copyFileSync(freshDeployedTemplate, databasePath);
       applySql(
         databasePath,
         `CREATE TABLE "_purrmission_stage_TOTPAccount" AS
@@ -689,10 +699,7 @@ describe('Operations Scripts', () => {
 
     it('deploys every migration on a fresh empty database through the supported wrapper', () => {
       const databasePath = createTemporaryDatabase('fresh-deploy');
-      applySql(databasePath, 'VACUUM;');
-
-      const result = runSupportedDeploy(databasePath);
-      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      fs.copyFileSync(freshDeployedTemplate, databasePath);
 
       const appliedCount = Number(
         execFileSync(

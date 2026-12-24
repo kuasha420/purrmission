@@ -1,8 +1,12 @@
-import { describe, it } from 'node:test';
+import { describe, it, mock, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { RateLimiter, limiterCategory } from './rateLimit.js';
 
 describe('RateLimiter', () => {
+  afterEach(() => {
+    mock.timers.reset();
+  });
+
   it('should allow requests within limit', () => {
     const limiter = new RateLimiter(1000, 2);
     try {
@@ -26,13 +30,14 @@ describe('RateLimiter', () => {
     }
   });
 
-  it('should reset bucket after window expires', async () => {
+  it('should reset bucket after window expires', () => {
+    mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
     const limiter = new RateLimiter(100, 1);
     try {
       assert.equal(limiter.check('user-1'), true);
       assert.equal(limiter.check('user-1'), false);
 
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      mock.timers.tick(150);
 
       assert.equal(limiter.check('user-1'), true);
     } finally {
@@ -40,8 +45,8 @@ describe('RateLimiter', () => {
     }
   });
 
-  it('should clean up stale buckets', async () => {
-    // Use a tiny window for testing cleanup
+  it('should clean up stale buckets', () => {
+    mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
     const limiter = new RateLimiter(50, 1);
     try {
       limiter.check('user-1');
@@ -49,7 +54,7 @@ describe('RateLimiter', () => {
       // @ts-expect-error - testing cleanup - accessing private member for testing
       assert.equal(limiter.buckets.size, 1);
 
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      mock.timers.tick(150);
 
       // Manual trigger cleanup since the interval is 5 mins
       // @ts-expect-error - testing cleanup
@@ -67,11 +72,9 @@ describe('RateLimiter', () => {
     try {
       assert.equal(limiter.check('key-1'), true);
       assert.equal(limiter.check('key-2'), true);
-      // Both key-1 and key-2 are exhausted
       assert.equal(limiter.isLimited('key-1'), true);
       assert.equal(limiter.isLimited('key-2'), true);
 
-      // Adding key-3 should evict oldest entry (key-1)
       assert.equal(limiter.check('key-3'), true);
       // @ts-expect-error - testing bounded map size
       assert.equal(limiter.buckets.size, 2);
@@ -90,7 +93,6 @@ describe('RateLimiter', () => {
     limiter.stop();
     // @ts-expect-error - verifying internal interval handle cleanup
     assert.equal(limiter.cleanupInterval, null);
-    // Safe to call twice
     limiter.stop();
   });
 

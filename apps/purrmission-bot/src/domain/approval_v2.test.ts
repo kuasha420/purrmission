@@ -824,5 +824,56 @@ describe('Approval Request V2, Immutable Grants, and Atomic Consumption (Issue #
       );
       assert.equal(consumedBySession.id, dec2.grant.id);
     });
+
+    it('supports auto-expiration cleanup and rejects non-positive expiresInMs', async () => {
+      const requester = createDiscordPrincipal('user-expiry');
+
+      const created = await services.approval.createApprovalRequest({
+        resourceId: 'res-1',
+        principal: requester,
+        action: 'secret.value.read',
+        targetKey: 'api_key',
+      });
+      assert.equal(created.success, true);
+      assert.ok(created.request?.expiresAt);
+
+      const diffMs = created.request.expiresAt.getTime() - Date.now();
+      assert.ok(
+        Math.abs(diffMs - 24 * 60 * 60 * 1000) < 5000,
+        'Default expiration should be roughly 24 hours in the future'
+      );
+
+      let active = await repos.approvalRequests.findActiveByRequester(
+        'res-1',
+        'user-expiry',
+        'secret.value.read',
+        'api_key'
+      );
+      assert.equal(active?.id, created.request.id);
+
+      const stored = await repos.approvalRequests.findById(created.request.id);
+      assert.ok(stored);
+      stored.expiresAt = new Date(Date.now() - 60_000);
+
+      active = await repos.approvalRequests.findActiveByRequester(
+        'res-1',
+        'user-expiry',
+        'secret.value.read',
+        'api_key'
+      );
+      assert.equal(active, null, 'Expired request must be ignored');
+
+      const expiredCount = await services.approval.cleanupExpiredRequests();
+      assert.equal(expiredCount, 1);
+      assert.equal(stored.status, 'EXPIRED');
+
+      const invalidResult = await services.approval.createApprovalRequest({
+        resourceId: 'res-1',
+        principal: requester,
+        expiresInMs: 0,
+      });
+      assert.equal(invalidResult.success, false);
+      assert.equal(invalidResult.error, 'expiresInMs must be a positive number');
+    });
   });
 });

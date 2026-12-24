@@ -26,7 +26,7 @@
     "build:scripts": "tsup \"scripts/*.ts\" \"!scripts/*.test.ts\" --format esm --out-dir dist-scripts --clean --target node24",
     "dev:ops:backup": "tsx scripts/backup-db-cli.ts",
     "dev:ops:rotate-keys": "tsx scripts/rotate-keys.ts",
-    "dev:ops:test": "node --import tsx --import ./apps/purrmission-bot/src/test/setup.ts --test scripts/backup-db.test.ts scripts/ops.test.ts scripts/legacy-audit-upgrade.test.ts scripts/validate-env.test.ts scripts/rotate-keys.test.ts",
+    "dev:ops:test": "node --import tsx --import ./apps/purrmission-bot/src/test/setup.ts --test scripts/backup-db.test.ts scripts/ops.test.ts scripts/legacy-audit-upgrade.test.ts scripts/validate-env.test.ts scripts/rotate-keys.test.ts scripts/reconcile-guardians-owners.test.ts",
     "prod:ops:backup": "node dist-scripts/backup-db-cli.js",
     "prod:ops:rotate-keys": "node dist-scripts/rotate-keys.js",
     "mcp:sync": "node scripts/sync-mcp.cjs",

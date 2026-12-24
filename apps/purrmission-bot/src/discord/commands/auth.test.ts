@@ -1,8 +1,16 @@
-import assert from 'node:assert';
+import assert from 'node:assert/strict';
 import { describe, mock, test } from 'node:test';
-import type { ChatInputCommandInteraction } from 'discord.js';
+import { createMockChatInputInteraction } from '../../test/discordMock.js';
 import { authCommand, handleAuthLogin } from './auth.js';
 import type { CommandContext } from './context.js';
+
+function replyContent(payload: unknown): string {
+  if (typeof payload === 'string') return payload;
+  if (payload && typeof payload === 'object' && 'content' in payload) {
+    return String((payload as { content?: unknown }).content ?? '');
+  }
+  return '';
+}
 
 describe('/auth command definition', () => {
   test('accepts the full 64-bit device-flow user code', () => {
@@ -12,108 +20,67 @@ describe('/auth command definition', () => {
     const code = login.options?.find((option) => option.name === 'code');
 
     assert.ok(code && 'max_length' in code && 'min_length' in code);
-    assert.strictEqual(code.min_length, 19);
-    assert.strictEqual(code.max_length, 19);
+    assert.equal(code.min_length, 19);
+    assert.equal(code.max_length, 19);
   });
 });
 
 describe('Discord Command: handleAuthLogin', () => {
-  test('should reply with success when session is approved', async () => {
-    const mockReply = mock.fn();
-    const mockApproveSession = mock.fn(async () => true);
-    const interaction = {
-      options: {
-        getString: mock.fn(() => 'ABCD-1234-EF56-7890'),
-      },
-      user: {
-        id: 'user-123',
-      },
-      reply: mockReply,
-    };
-
-    const context = {
+  function createAuthContext(approveSession: (code: string, userId: string) => Promise<boolean>) {
+    return {
       services: {
-        auth: {
-          approveSession: mockApproveSession,
-        },
+        auth: { approveSession },
       },
-    };
+    } as unknown as CommandContext;
+  }
 
-    await handleAuthLogin(
-      interaction as unknown as ChatInputCommandInteraction,
-      context as unknown as CommandContext
-    );
+  test('replies with success when session is approved', async () => {
+    const mockApproveSession = mock.fn(async () => true);
+    const handle = createMockChatInputInteraction({
+      userId: 'user-123',
+      options: { strings: { code: 'ABCD-1234-EF56-7890' } },
+    });
 
-    assert.strictEqual(mockApproveSession.mock.callCount(), 1);
-    assert.deepStrictEqual(mockApproveSession.mock.calls[0].arguments, [
+    await handleAuthLogin(handle.interaction, createAuthContext(mockApproveSession));
+
+    assert.equal(mockApproveSession.mock.callCount(), 1);
+    assert.deepEqual(mockApproveSession.mock.calls[0].arguments, [
       'ABCD-1234-EF56-7890',
       'user-123',
     ]);
-
-    assert.strictEqual(mockReply.mock.callCount(), 1);
-    const replyArg = mockReply.mock.calls[0].arguments[0];
-    assert.ok(replyArg.content.includes('Successfully authenticated'));
+    assert.equal(handle.replyCalls.length, 1);
+    assert.match(replyContent(handle.replyCalls[0]), /Successfully authenticated/);
   });
 
-  test('should reply with error when session is not approved', async () => {
-    const mockReply = mock.fn();
-    const interaction = {
-      options: {
-        getString: mock.fn(() => 'INVALID'),
-      },
-      user: {
-        id: 'user-123',
-      },
-      reply: mockReply,
-    };
-
-    const context = {
-      services: {
-        auth: {
-          approveSession: mock.fn(async () => false),
-        },
-      },
-    };
+  test('replies with error when session is not approved', async () => {
+    const handle = createMockChatInputInteraction({
+      userId: 'user-123',
+      options: { strings: { code: 'INVALID' } },
+    });
 
     await handleAuthLogin(
-      interaction as unknown as ChatInputCommandInteraction,
-      context as unknown as CommandContext
+      handle.interaction,
+      createAuthContext(async () => false)
     );
 
-    assert.strictEqual(mockReply.mock.callCount(), 1);
-    const replyArg = mockReply.mock.calls[0].arguments[0];
-    assert.ok(replyArg.content.includes('Failed to approve session'));
+    assert.equal(handle.replyCalls.length, 1);
+    assert.match(replyContent(handle.replyCalls[0]), /Failed to approve session/);
   });
 
-  test('should handle internal errors gracefully', async () => {
-    const mockReply = mock.fn();
-    const interaction = {
-      options: {
-        getString: mock.fn(() => 'ERROR'),
-      },
-      user: {
-        id: 'user-123',
-      },
-      reply: mockReply,
-    };
-
-    const context = {
-      services: {
-        auth: {
-          approveSession: mock.fn(async () => {
-            throw new Error('Internal Boom');
-          }),
-        },
-      },
-    };
+  test('handles internal errors gracefully', async () => {
+    const handle = createMockChatInputInteraction({
+      userId: 'user-123',
+      options: { strings: { code: 'ERROR' } },
+    });
 
     await handleAuthLogin(
-      interaction as unknown as ChatInputCommandInteraction,
-      context as unknown as CommandContext
+      handle.interaction,
+      createAuthContext(async () => {
+        throw new Error('Internal Boom');
+      })
     );
 
-    assert.strictEqual(mockReply.mock.callCount(), 1);
-    const replyArg = mockReply.mock.calls[0].arguments[0];
-    assert.ok(replyArg.content.includes('internal error occurred'));
+    assert.equal(handle.replyCalls.length, 1);
+    assert.match(replyContent(handle.replyCalls[0]), /internal error occurred/);
   });
 });

@@ -1,78 +1,43 @@
-import { describe, it, beforeEach } from 'node:test';
-import assert from 'node:assert';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createMockChatInputInteraction, createMockUser } from '../../test/discordMock.js';
 import { handleCheckDmConnectivityCommand } from './checkDmConnectivity.js';
-import type { ChatInputCommandInteraction } from 'discord.js';
+
+function textOf(payload: unknown): string {
+  if (typeof payload === 'string') return payload;
+  if (payload && typeof payload === 'object' && 'content' in payload) {
+    return String((payload as { content?: unknown }).content ?? '');
+  }
+  return '';
+}
 
 describe('handleCheckDmConnectivityCommand', () => {
-  let mockInteraction: ChatInputCommandInteraction;
-  let replyCalls: unknown[] = [];
-  let editReplyCalls: unknown[] = [];
-  let sendCalls: unknown[] = [];
-  let shouldFailDM = false;
+  it('sends test DM and replies with success message', async () => {
+    const handle = createMockChatInputInteraction({ userId: 'test-user-id' });
 
-  beforeEach(() => {
-    replyCalls = [];
-    editReplyCalls = [];
-    sendCalls = [];
-    shouldFailDM = false;
+    await handleCheckDmConnectivityCommand(handle.interaction);
 
-    mockInteraction = {
-      user: {
-        id: 'test-user-id',
-        createDM: async () => {
-          if (shouldFailDM) {
-            throw new Error('Cannot send messages to this user');
-          }
-          return {
-            send: async (payload: unknown) => {
-              sendCalls.push(payload);
-              return {};
-            },
-          };
-        },
-      },
-      deferReply: async (options: unknown) => {
-        replyCalls.push(options);
-        return {};
-      },
-      editReply: async (payload: unknown) => {
-        editReplyCalls.push(payload);
-        return {};
-      },
-    } as unknown as ChatInputCommandInteraction;
+    assert.deepEqual(handle.deferReplyCalls, [{ ephemeral: true }]);
+    assert.equal(handle.userHandle.dmCalls.length, 1);
+    assert.match(textOf(handle.userHandle.dmCalls[0]), /Connectivity Test/);
+    assert.equal(handle.editReplyCalls.length, 1);
+    assert.match(textOf(handle.editReplyCalls[0]), /Succeeded/);
   });
 
-  it('should send test DM and reply with success message', async () => {
-    await handleCheckDmConnectivityCommand(mockInteraction);
+  it('replies with troubleshooting instructions on DM failure', async () => {
+    const closedUser = createMockUser({
+      id: 'test-user-id',
+      createDM: async () => {
+        throw new Error('Cannot send messages to this user');
+      },
+    }).user;
+    const handle = createMockChatInputInteraction({ user: closedUser });
 
-    // Verify reply deferred ephemerally
-    assert.strictEqual(replyCalls.length, 1);
-    assert.deepStrictEqual(replyCalls[0], { ephemeral: true });
+    await handleCheckDmConnectivityCommand(handle.interaction);
 
-    // Verify test DM was sent
-    assert.strictEqual(sendCalls.length, 1);
-    assert.ok((sendCalls[0] as { content: string }).content.includes('Connectivity Test'));
-
-    // Verify slash command response indicates success
-    assert.strictEqual(editReplyCalls.length, 1);
-    assert.ok((editReplyCalls[0] as { content: string }).content.includes('Succeeded'));
-  });
-
-  it('should reply with troubleshooting instructions on DM failure', async () => {
-    shouldFailDM = true;
-
-    await handleCheckDmConnectivityCommand(mockInteraction);
-
-    // Verify reply deferred ephemerally
-    assert.strictEqual(replyCalls.length, 1);
-    assert.deepStrictEqual(replyCalls[0], { ephemeral: true });
-
-    // Verify no test DM was sent
-    assert.strictEqual(sendCalls.length, 0);
-
-    // Verify slash command response contains troubleshooting guide
-    assert.strictEqual(editReplyCalls.length, 1);
-    assert.ok((editReplyCalls[0] as { content: string }).content.includes('Failed'));
-    assert.ok((editReplyCalls[0] as { content: string }).content.includes('Allow direct messages'));
+    assert.deepEqual(handle.deferReplyCalls, [{ ephemeral: true }]);
+    assert.equal(handle.editReplyCalls.length, 1);
+    assert.match(textOf(handle.editReplyCalls[0]), /Failed/);
+    assert.match(textOf(handle.editReplyCalls[0]), /Allow direct messages/);
   });
 });

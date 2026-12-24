@@ -384,6 +384,7 @@ describe('repository-backed metadata persistence', () => {
     });
 
     // Insert an unprojectable legacy-action row ahead of the bundle request
+    const baseTime = new Date('2026-08-01T12:00:00.000Z');
     await repositories.approvalRequests.create({
       id: 'unprojectable-legacy-req',
       resourceId: resource.id,
@@ -401,9 +402,9 @@ describe('repository-backed metadata persistence', () => {
       policyVersion: 'v1',
       constraints: null,
       deliveryState: 'PENDING',
+      createdAt: new Date(baseTime.getTime()),
       expiresAt: new Date(Date.now() + 60_000),
     });
-    await new Promise((resolve) => setTimeout(resolve, 5));
 
     const bundleReq = await services.approval.createApprovalRequest({
       resourceId: resource.id,
@@ -416,7 +417,9 @@ describe('repository-backed metadata persistence', () => {
     assert.ok(bundleReq.success && bundleReq.request);
     assert.equal(bundleReq.request.targetType, 'SECRET_BUNDLE');
     assert.equal(bundleReq.request.targetKey, null);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    const storedBundle = await repositories.approvalRequests.findById(bundleReq.request.id);
+    assert.ok(storedBundle);
+    storedBundle.createdAt = new Date(baseTime.getTime() + 1_000);
 
     const secondReq = await services.approval.createApprovalRequest({
       resourceId: resource.id,
@@ -427,6 +430,9 @@ describe('repository-backed metadata persistence', () => {
       audience: 'cli',
     });
     assert.ok(secondReq.success && secondReq.request);
+    const storedSecond = await repositories.approvalRequests.findById(secondReq.request.id);
+    assert.ok(storedSecond);
+    storedSecond.createdAt = new Date(baseTime.getTime() + 2_000);
 
     // Paginate limit=1: must return bundleReq (page 1) and secondReq (page 2), never truncating on unprojectable row
     const page1 = await services.metadata.listRequests(createDiscordPrincipal('bundle-requester'), {
@@ -457,5 +463,49 @@ describe('repository-backed metadata persistence', () => {
     const queueBundle = queue.items.find((item) => item.id === bundleReq.request?.id);
     assert.ok(queueBundle);
     assert.equal(queueBundle.target.kind, 'SECRET_BUNDLE');
+  });
+
+  it('discovers projects only for owner or members and never strangers', async () => {
+    const { services } = await fixture();
+    const owner = createDiscordPrincipal('owner-john');
+    const createdProject = await services.project.createProject(
+      { name: 'Alpha Discovery Project', description: 'First system', ownerId: 'owner-john' },
+      owner
+    );
+
+    await services.project.addMember(createdProject.id, 'writer-alice', 'WRITER', owner);
+    await services.project.addMember(createdProject.id, 'reader-bob', 'READER', owner);
+
+    for (const userId of ['owner-john', 'writer-alice', 'reader-bob']) {
+      const visible = await services.project.listProjects(userId);
+      assert.deepEqual(
+        visible.map((p) => p.id),
+        [createdProject.id]
+      );
+    }
+
+    assert.deepEqual(await services.project.listProjects('stranger-evil'), []);
+  });
+
+  it('rotates project policyVersion when memberships change', async () => {
+    const { services } = await fixture();
+    const owner = createDiscordPrincipal('owner-jane');
+    const createdProject = await services.project.createProject(
+      { name: 'Beta Policy Project', ownerId: 'owner-jane' },
+      owner
+    );
+    const initialPolicyVersion = createdProject.policyVersion;
+    assert.ok(initialPolicyVersion);
+
+    await services.project.addMember(createdProject.id, 'user-bob', 'READER', owner);
+    const afterAdd = await services.project.getProject(createdProject.id);
+    assert.ok(afterAdd);
+    assert.notEqual(afterAdd.policyVersion, initialPolicyVersion);
+
+    const v2 = afterAdd.policyVersion;
+    await services.project.removeMember(createdProject.id, 'user-bob', owner);
+    const afterRemove = await services.project.getProject(createdProject.id);
+    assert.ok(afterRemove);
+    assert.notEqual(afterRemove.policyVersion, v2);
   });
 });

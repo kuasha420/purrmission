@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 // Set up mock environment variables for tests if not already set
@@ -7,9 +8,10 @@ process.env.DISCORD_BOT_TOKEN = process.env.DISCORD_BOT_TOKEN || 'mock';
 process.env.DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || 'mock';
 process.env.DISCORD_GUILD_ID = process.env.DISCORD_GUILD_ID || 'mock';
 
-// Ensure the directory for SQLite file exists
-const dbPath = process.env.DATABASE_URL || 'file:./data/dev.db';
-const relativePath = dbPath.replace('file:', '');
+// Default DATABASE_URL to an isolated temp path in os.tmpdir() instead of ./data/dev.db
+const defaultDbUrl = `file:${path.join(os.tmpdir(), 'purrmission-test-default.db')}`;
+const dbPath = process.env.DATABASE_URL || defaultDbUrl;
+const relativePath = dbPath.replace(/^file:/, '');
 const absolutePath = path.resolve(relativePath);
 const absoluteDir = path.dirname(absolutePath);
 if (!fs.existsSync(absoluteDir)) {
