@@ -8,7 +8,7 @@ console.log('🔄 Running Sync...');
 try {
   const syncScript = path.join(__dirname, 'sync-mcp.cjs');
   execSync(`node ${syncScript}`, { stdio: 'inherit' });
-} catch (e) {
+} catch {
   console.error('❌ Sync failed.');
   process.exit(1);
 }
@@ -76,7 +76,7 @@ console.log(`🚀 Launching Antigravity IDE in ${targetDir}...`);
 try {
   const checkCmd = process.platform === 'win32' ? 'where' : 'command -v';
   execSync(`${checkCmd} antigravity`, { stdio: 'ignore' });
-} catch (e) {
+} catch {
   console.warn(
     "⚠️  'antigravity' command not found in PATH. Assuming User will restart IDE manually."
   );

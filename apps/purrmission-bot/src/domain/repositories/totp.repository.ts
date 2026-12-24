@@ -64,6 +64,11 @@ export interface TOTPRepository {
     > & { grantExpiresAt: Date },
     tx?: Prisma.TransactionClient
   ): Promise<boolean>;
+
+  pruneExpiredConsents(
+    now?: Date,
+    tx?: Prisma.TransactionClient
+  ): Promise<{ linkConsents: number; delegationConsents: number }>;
 }
 
 export class PrismaTOTPRepository implements TOTPRepository {
@@ -447,6 +452,21 @@ export class PrismaTOTPRepository implements TOTPRepository {
       data: { usedAt: new Date() },
     });
     return result.count === 1;
+  }
+
+  async pruneExpiredConsents(
+    now: Date = new Date(),
+    tx?: Prisma.TransactionClient
+  ): Promise<{ linkConsents: number; delegationConsents: number }> {
+    const client = tx || this.prisma;
+    const [linkResult, delegationResult] = await Promise.all([
+      client.tOTPLinkConsent.deleteMany({ where: { expiresAt: { lt: now } } }),
+      client.tOTPDelegationConsent.deleteMany({ where: { expiresAt: { lt: now } } }),
+    ]);
+    return {
+      linkConsents: linkResult.count,
+      delegationConsents: delegationResult.count,
+    };
   }
 
   private mapDelegationConsent(row: {

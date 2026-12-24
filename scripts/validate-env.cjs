@@ -31,7 +31,7 @@ function parseJsonObject(raw, label, ctx, issuePath) {
     parsed = JSON.parse(raw);
   } catch {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       ...pathOption,
       message: `${label} must be valid JSON`,
     });
@@ -39,7 +39,7 @@ function parseJsonObject(raw, label, ctx, issuePath) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       ...pathOption,
       message: `${label} must be a JSON object keyed by stable key ID`,
     });
@@ -53,18 +53,10 @@ const optionalHexKeySchema = (label) =>
     .string()
     .optional()
     .superRefine((val, ctx) => {
-      if (val === undefined || val === '') {
-        if (isProduction) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            message: `${label} is required in production and must be a 64-character hexadecimal string`,
-          });
-        }
-        return;
-      }
+      if (val === undefined || val === '') return;
       if (!hex64Regex.test(val)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           message: `${label} must be a 64-character hexadecimal string`,
         });
       }
@@ -81,13 +73,13 @@ const optionalHexKeyRingSchema = (label) =>
       for (const [id, secret] of Object.entries(parsed)) {
         if (!keyIdRegex.test(id)) {
           ctx.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: 'custom',
             message: `${label} contains invalid key ID "${id}"`,
           });
         }
         if (typeof secret !== 'string' || !hex64Regex.test(secret)) {
           ctx.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: 'custom',
             message: `${label}["${id}"] must be a 64-character hexadecimal string`,
           });
         }
@@ -97,21 +89,21 @@ const optionalHexKeyRingSchema = (label) =>
 const envSchema = z
   .object({
     DISCORD_BOT_TOKEN: z
-      .string({ required_error: 'DISCORD_BOT_TOKEN is required' })
+      .string({ error: 'DISCORD_BOT_TOKEN is required' })
       .min(1, 'DISCORD_BOT_TOKEN is required'),
     DISCORD_CLIENT_ID: z
-      .string({ required_error: 'DISCORD_CLIENT_ID is required' })
+      .string({ error: 'DISCORD_CLIENT_ID is required' })
       .min(1, 'DISCORD_CLIENT_ID is required'),
     DISCORD_GUILD_ID: z
-      .string({ required_error: 'DISCORD_GUILD_ID is required' })
+      .string({ error: 'DISCORD_GUILD_ID is required' })
       .min(1, 'DISCORD_GUILD_ID is required'),
     ENCRYPTION_KEY: z
-      .string({ required_error: 'ENCRYPTION_KEY is required' })
+      .string({ error: 'ENCRYPTION_KEY is required' })
       .regex(hex64Regex, 'ENCRYPTION_KEY must be a 64-character hexadecimal string'),
     ENCRYPTION_KEY_OLD: z.string().optional(),
     ENCRYPTION_KEY_NEW: z.string().optional(),
     DATABASE_URL: z
-      .string({ required_error: 'DATABASE_URL is required' })
+      .string({ error: 'DATABASE_URL is required' })
       .min(1, 'DATABASE_URL is required'),
     APP_PORT: z.coerce.number().optional().default(3000),
     EXTERNAL_API_URL: z.string().optional(),
@@ -138,7 +130,7 @@ const envSchema = z
       const parsed = Number(raw);
       if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: [field],
           message: `${field} must be an integer between ${min} and ${max}`,
         });
@@ -151,14 +143,14 @@ const envSchema = z
         const parsedUrl = new URL(data.EXTERNAL_API_URL.trim());
         if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
           ctx.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: 'custom',
             path: ['EXTERNAL_API_URL'],
             message: 'EXTERNAL_API_URL must use http: or https: protocol',
           });
         }
       } catch {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: ['EXTERNAL_API_URL'],
           message: 'EXTERNAL_API_URL must be a valid URL',
         });
@@ -172,13 +164,13 @@ const envSchema = z
         .filter(Boolean);
       if (legacyEntries.length === 0) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: ['CREDENTIAL_HMAC_KEYS'],
           message: 'CREDENTIAL_HMAC_KEYS must contain at least one non-empty secret',
         });
       } else if (legacyEntries.some((secret) => Buffer.byteLength(secret, 'utf8') < 32)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: ['CREDENTIAL_HMAC_KEYS'],
           message: 'CREDENTIAL_HMAC_KEYS entries must each be at least 32 bytes',
         });
@@ -197,7 +189,7 @@ const envSchema = z
         const entries = Object.entries(parsed);
         if (entries.length === 0) {
           ctx.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: 'custom',
             path: ['CREDENTIAL_HMAC_KEYS_JSON'],
             message: 'CREDENTIAL_HMAC_KEYS_JSON must contain at least one key',
           });
@@ -205,7 +197,7 @@ const envSchema = z
         for (const [id, secret] of entries) {
           if (!id || typeof secret !== 'string' || Buffer.byteLength(secret, 'utf8') < 32) {
             ctx.addIssue({
-              code: z.ZodIssueCode.custom,
+              code: 'custom',
               path: ['CREDENTIAL_HMAC_KEYS_JSON'],
               message:
                 'CREDENTIAL_HMAC_KEYS_JSON key IDs must be non-empty and secrets at least 32 bytes',
@@ -214,7 +206,7 @@ const envSchema = z
         }
         if (isProduction && !data.CREDENTIAL_HMAC_ACTIVE_KEY_ID) {
           ctx.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: 'custom',
             path: ['CREDENTIAL_HMAC_ACTIVE_KEY_ID'],
             message: 'CREDENTIAL_HMAC_ACTIVE_KEY_ID is required in production',
           });
@@ -223,7 +215,7 @@ const envSchema = z
           !Object.prototype.hasOwnProperty.call(parsed, data.CREDENTIAL_HMAC_ACTIVE_KEY_ID)
         ) {
           ctx.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: 'custom',
             path: ['CREDENTIAL_HMAC_ACTIVE_KEY_ID'],
             message: 'CREDENTIAL_HMAC_ACTIVE_KEY_ID is absent from CREDENTIAL_HMAC_KEYS_JSON',
           });
@@ -231,10 +223,24 @@ const envSchema = z
       }
     } else if (isProduction) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['CREDENTIAL_HMAC_KEYS_JSON'],
         message: 'CREDENTIAL_HMAC_KEYS_JSON is required in production',
       });
+    }
+
+    // Production-required integrity keys (validated on the object schema because Zod v4
+    // short-circuits .optional() refinements when the input value is undefined).
+    if (isProduction) {
+      for (const field of ['AUDIT_INTEGRITY_KEY', 'OUTBOX_INTEGRITY_KEY']) {
+        if (data[field] === undefined || data[field] === '') {
+          ctx.addIssue({
+            code: 'custom',
+            path: [field],
+            message: `${field} is required in production and must be a 64-character hexadecimal string`,
+          });
+        }
+      }
     }
 
     // Purpose separation between audit and outbox integrity keys
@@ -246,7 +252,7 @@ const envSchema = z
       data.AUDIT_INTEGRITY_KEY.toLowerCase() === data.OUTBOX_INTEGRITY_KEY.toLowerCase()
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['OUTBOX_INTEGRITY_KEY'],
         message: 'AUDIT_INTEGRITY_KEY and OUTBOX_INTEGRITY_KEY must be purpose-separated',
       });
@@ -257,7 +263,7 @@ const envSchema = z
     if (rawRetention === undefined || rawRetention.trim() === '') {
       if (isProduction) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: ['AUDIT_RETENTION_DAYS'],
           message: 'AUDIT_RETENTION_DAYS is required in production',
         });
@@ -266,7 +272,7 @@ const envSchema = z
       const parsedRetention = Number(rawRetention);
       if (!Number.isInteger(parsedRetention) || parsedRetention < 1 || parsedRetention > 3650) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: ['AUDIT_RETENTION_DAYS'],
           message: 'AUDIT_RETENTION_DAYS must be an integer between 1 and 3650',
         });
@@ -315,7 +321,7 @@ const envSchema = z
         const entries = Object.entries(parsed);
         if (entries.length === 0) {
           ctx.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: 'custom',
             path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
             message: 'BACKUP_ENCRYPTION_KEYS_JSON must contain at least one key',
           });
@@ -323,14 +329,14 @@ const envSchema = z
         for (const [id, secret] of entries) {
           if (!backupKeyIdRegex.test(id)) {
             ctx.addIssue({
-              code: z.ZodIssueCode.custom,
+              code: 'custom',
               path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
               message: `BACKUP_ENCRYPTION_KEYS_JSON key ID "${id}" must match /^[A-Za-z0-9._-]{1,64}$/`,
             });
           }
           if (typeof secret !== 'string' || !hex64Regex.test(secret)) {
             ctx.addIssue({
-              code: z.ZodIssueCode.custom,
+              code: 'custom',
               path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
               message:
                 'BACKUP_ENCRYPTION_KEYS_JSON key IDs must be non-empty and values 64-character hexadecimal strings',
@@ -339,7 +345,7 @@ const envSchema = z
             const reused = forbiddenKeys.get(secret.toLowerCase());
             if (reused) {
               ctx.addIssue({
-                code: z.ZodIssueCode.custom,
+                code: 'custom',
                 path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
                 message: `BACKUP_ENCRYPTION_KEYS_JSON key "${id}" must not reuse ${reused}`,
               });
@@ -348,20 +354,20 @@ const envSchema = z
         }
         if (isProduction && !data.BACKUP_ACTIVE_KEY_ID) {
           ctx.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: 'custom',
             path: ['BACKUP_ACTIVE_KEY_ID'],
             message: 'BACKUP_ACTIVE_KEY_ID is required in production',
           });
         } else if (data.BACKUP_ACTIVE_KEY_ID) {
           if (!backupKeyIdRegex.test(data.BACKUP_ACTIVE_KEY_ID)) {
             ctx.addIssue({
-              code: z.ZodIssueCode.custom,
+              code: 'custom',
               path: ['BACKUP_ACTIVE_KEY_ID'],
               message: 'BACKUP_ACTIVE_KEY_ID must match /^[A-Za-z0-9._-]{1,64}$/',
             });
           } else if (!Object.prototype.hasOwnProperty.call(parsed, data.BACKUP_ACTIVE_KEY_ID)) {
             ctx.addIssue({
-              code: z.ZodIssueCode.custom,
+              code: 'custom',
               path: ['BACKUP_ACTIVE_KEY_ID'],
               message: 'BACKUP_ACTIVE_KEY_ID is absent from BACKUP_ENCRYPTION_KEYS_JSON',
             });
@@ -370,7 +376,7 @@ const envSchema = z
       }
     } else if (isProduction) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['BACKUP_ENCRYPTION_KEYS_JSON'],
         message: 'BACKUP_ENCRYPTION_KEYS_JSON is required in production',
       });
@@ -380,14 +386,14 @@ const envSchema = z
     if (!trimmedOffsiteDir) {
       if (isProduction) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: ['BACKUP_OFFSITE_DIR'],
           message: 'BACKUP_OFFSITE_DIR is required in production',
         });
       }
     } else if (!path.isAbsolute(trimmedOffsiteDir)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['BACKUP_OFFSITE_DIR'],
         message: 'BACKUP_OFFSITE_DIR must be an absolute path',
       });
@@ -411,16 +417,13 @@ const validation = envSchema.safeParse(process.env);
 
 if (!validation.success) {
   console.error('❌ CRITICAL: Invalid environment configuration:');
-  const formatted = validation.error.format();
-  if (Array.isArray(formatted._errors) && formatted._errors.length > 0) {
-    formatted._errors.forEach((msg) => console.error(`   - ${msg}`));
-  }
-  Object.keys(formatted).forEach((key) => {
-    if (key === '_errors') return;
-    if (formatted[key] && formatted[key]._errors && formatted[key]._errors.length > 0) {
-      console.error(`   - ${key}: ${formatted[key]._errors.join(', ')}`);
+  for (const issue of validation.error.issues) {
+    if (issue.path.length === 0) {
+      console.error(`   - ${issue.message}`);
+    } else {
+      console.error(`   - ${issue.path.join('.')}: ${issue.message}`);
     }
-  });
+  }
   process.exit(1);
 }
 

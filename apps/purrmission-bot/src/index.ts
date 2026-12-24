@@ -112,16 +112,27 @@ async function main(): Promise<void> {
     try {
       const expiredRequestsCount = await services.approval.cleanupExpiredRequests();
       const expiredSessionsCount = await services.auth.cleanupExpiredSessions();
+      const prunedConsents = await repositories.totp.pruneExpiredConsents();
+      const prunedGrants = await repositories.approvalGrants.pruneStaleGrants();
+      const prunedOutboxEvents = await repositories.outbox.pruneTerminalEvents();
       const auditMaintenance = await services.audit.runMaintenance();
       if (
         expiredRequestsCount > 0 ||
         expiredSessionsCount > 0 ||
+        prunedConsents.linkConsents > 0 ||
+        prunedConsents.delegationConsents > 0 ||
+        prunedGrants > 0 ||
+        prunedOutboxEvents > 0 ||
         auditMaintenance.checkpointed ||
         auditMaintenance.deleted > 0
       ) {
         logger.info('Periodic cleanup executed', {
           expiredRequests: expiredRequestsCount,
           expiredSessions: expiredSessionsCount,
+          prunedTotpLinkConsents: prunedConsents.linkConsents,
+          prunedTotpDelegationConsents: prunedConsents.delegationConsents,
+          prunedApprovalGrants: prunedGrants,
+          prunedOutboxEvents,
           auditCheckpointed: auditMaintenance.checkpointed,
           auditDeleted: auditMaintenance.deleted,
         });

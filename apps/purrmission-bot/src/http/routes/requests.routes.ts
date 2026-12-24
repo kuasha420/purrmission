@@ -15,16 +15,16 @@ const createRequestSchema = z.object({
   apiKey: z.string().min(1, 'apiKey is required'),
   action: z.enum(['secret.value.read', 'totp.code.read']).optional().default('secret.value.read'),
   targetKey: z.string().nullable().optional(),
-  context: z.record(z.unknown()).optional().default({}),
+  context: z.record(z.string(), z.unknown()).optional().default({}),
   callbackUrl: z
     .never({
-      message:
+      error:
         'Arbitrary callback URLs are forbidden; use registered destinations via /api/resources/:id/callbacks',
     })
     .optional(),
   channelId: z
     .never({
-      message: 'Direct channelId routing is forbidden',
+      error: 'Direct channelId routing is forbidden',
     })
     .optional(),
   destinationId: z.string().uuid().optional(),

@@ -2,7 +2,6 @@
 
 const { execSync } = require('child_process');
 const fs = require('fs');
-const path = require('path');
 
 function showHelp() {
   console.log(`
@@ -67,7 +66,7 @@ function getCurrentUser() {
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
     }).trim();
-  } catch (e) {
+  } catch {
     console.warn('⚠️ Could not determine current user. Delta mode might be inaccurate.');
     return null;
   }
@@ -99,7 +98,7 @@ function getLastAddressedTime(prNum, user) {
     });
 
     return marker ? new Date(marker.created_at) : null;
-  } catch (e) {
+  } catch {
     return null;
   }
 }

@@ -33,7 +33,7 @@ import { logger } from '../../logging/logger.js';
  * All slash command definitions for registration.
  *
  * Each domain has its own clean top-level command:
- *   /2fa, /resource, /guardian, /purrmission, /access, /auth, /project
+ *   /2fa, /resource, /guardian, /purrmission, /access, /auth, /project, /check-dm-connectivity
  */
 export const commands: RESTPostAPIChatInputApplicationCommandsJSONBody[] = [
   twoFaCommand.toJSON(),

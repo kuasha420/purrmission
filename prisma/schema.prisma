@@ -61,7 +61,6 @@ model ResourceField {
   resource Resource @relation(fields: [resourceId], references: [id], onDelete: Cascade)
 
   @@unique([resourceId, name])
-  @@index([resourceId])
 }
 
 model Guardian {
@@ -74,7 +73,6 @@ model Guardian {
   resource Resource @relation(fields: [resourceId], references: [id], onDelete: Cascade)
 
   @@unique([resourceId, discordUserId])
-  @@index([resourceId])
   @@index([discordUserId])
 }
 
@@ -119,6 +117,8 @@ model ApprovalRequest {
   @@unique([requesterId, idempotencyKey])
   @@index([resourceId])
   @@index([status])
+  @@index([status, expiresAt])
+  @@index([resourceId, status])
   @@index([requesterId])
   @@index([expiresAt])
   @@index([canonicalKeyDigest])
@@ -194,6 +194,7 @@ model TOTPLinkConsent {
 
   @@index([accountId])
   @@index([resourceId])
+  @@index([expiresAt])
 }
 
 model TOTPDelegationConsent {
@@ -214,6 +215,7 @@ model TOTPDelegationConsent {
 
   @@index([resourceId])
   @@index([totpAccountId])
+  @@index([expiresAt])
 }
 
 model AuditLog {
@@ -253,6 +255,8 @@ model AuditLog {
 
   @@index([resourceId])
   @@index([projectId])
+  @@index([environmentId])
+  @@index([principalId])
   @@index([eventType])
   @@index([eventFamily])
   @@index([targetType, targetId])
@@ -260,6 +264,7 @@ model AuditLog {
   @@index([requestId])
   @@index([grantId])
   @@index([createdAt])
+  @@index([retentionClass, createdAt])
 }
 
 model AuditCheckpoint {
@@ -303,7 +308,6 @@ model OutboxEvent {
 
   @@index([status, claimExpiresAt])
   @@index([nextRetryAt])
-  @@index([status])
   @@index([resourceId])
   @@index([requestId])
   @@index([correlationId])
@@ -333,6 +337,7 @@ model AuthSession {
   updatedAt        DateTime          @updatedAt
 
   @@index([userId])
+  @@index([status])
   @@index([expiresAt])
 }
 
@@ -366,7 +371,6 @@ model Environment {
   resource   Resource? @relation(fields: [resourceId], references: [id], onDelete: SetNull)
 
   @@unique([projectId, slug])
-  @@index([projectId])
 }
 
 enum ProjectMemberRole {
@@ -417,7 +421,6 @@ model Credential {
   @@index([subjectId, type])
   @@index([targetType, targetId])
   @@index([revokedAt])
-  @@index([digest])
 }
 
 enum CallbackDestinationStatus {
@@ -445,5 +448,4 @@ model CallbackDestination {
 
   @@index([resourceId, status])
   @@index([projectId, status])
-  @@index([resourceId])
 }

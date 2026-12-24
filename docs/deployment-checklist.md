@@ -9,7 +9,7 @@
       - BAD: `file:./dev.db` (Relative to app, deleted on deploy)
       - GOOD: `file:/home/user/purrmission_data/prod.db` (Absolute path, outside deploy folder)
   - [ ] `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID` are set.
-  - [ ] `PORT` is set (default 3000).
+  - [ ] `APP_PORT` is set (default 3000).
 
 - [ ] **Database & Migrations**:
   - [ ] **Verified backup configuration**: Configure the dedicated backup key ring, active key,
@@ -23,7 +23,7 @@
   - [ ] **Persistence Check**: Verify SQLite database file is not overwritten/deleted during deployment cleanup.
 
 - [ ] **Dependencies**:
-  - [ ] Verify `pnpm install --immutable` runs successfully.
+  - [ ] Verify `pnpm install --frozen-lockfile` runs successfully.
   - [ ] Ensure `openssl` is installed on the server (required for Prisma Engine).
 
 ## Deployment Steps

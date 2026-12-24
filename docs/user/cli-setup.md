@@ -10,11 +10,20 @@ The easiest way to run `pawthy` (especially for CI/CD or one-off tasks) is using
 # Check version
 npx @psl-oss/pawthy --version
 
-# Log in
-npx @psl-oss/pawthy login --url https://purrmission.internal
+# Log in (set PAWTHY_API_URL to target a custom Purrmission server)
+PAWTHY_API_URL="https://purrmission.example.com" npx @psl-oss/pawthy login
+
+# Inspect current session
+npx @psl-oss/pawthy whoami
+
+# List issued credentials as JSON
+npx @psl-oss/pawthy tokens list --json
 
 # Pull secrets
 npx @psl-oss/pawthy pull
+
+# Log out (clears stored token)
+npx @psl-oss/pawthy logout
 ```
 
 ## Installation

@@ -1,4 +1,4 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
 const STAGE_TABLE = '_PurrmissionLegacyAuditStage';
@@ -44,6 +44,33 @@ function canonicalize(value: unknown): string {
 
 function checksum(value: string): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+function hashesEqual(leftHex: string, rightHex: string): boolean {
+  const left = Buffer.from(leftHex, 'hex');
+  const right = Buffer.from(rightHex, 'hex');
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function normalizeCreatedAt(value: SqlValue): string {
+  if (typeof value === 'number' || typeof value === 'bigint') {
+    const ms = Number(value);
+    const date = new Date(ms);
+    if (!Number.isFinite(ms) || Number.isNaN(date.getTime())) {
+      throw new Error('Legacy AuditLog createdAt timestamp is not a valid finite timestamp');
+    }
+    return date.toISOString();
+  }
+  const text = String(value);
+  if (/^-?\d+$/.test(text)) {
+    const ms = Number(text);
+    const date = new Date(ms);
+    if (!Number.isFinite(ms) || Number.isNaN(date.getTime())) {
+      throw new Error('Legacy AuditLog createdAt timestamp is not a valid finite timestamp');
+    }
+    return date.toISOString();
+  }
+  return text;
 }
 
 function aggregateChecksum(rows: Array<{ id: string; checksum: string }>): string {
@@ -286,7 +313,7 @@ export function restoreLegacyAuditLogs(db: DatabaseSync): LegacyAuditUpgradeResu
       const actorId = row.actorId === null ? null : String(row.actorId);
       const resolverId = row.resolverId === null ? null : String(row.resolverId);
       const resourceId = row.resourceId === null ? null : String(row.resourceId);
-      const createdAt = String(row.createdAt);
+      const createdAt = normalizeCreatedAt(row.createdAt);
       const unsigned = {
         id: staged.id,
         schemaVersion: 2,
@@ -484,10 +511,25 @@ function verifyCompletedRestore(
     delete unsigned.integrityHash;
     unsigned.authoritySources = JSON.parse(String(unsigned.authoritySources)) as never;
     unsigned.payload = JSON.parse(String(unsigned.payload)) as never;
-    const expected = createHmac('sha256', integrityKeyById(String(rawRow.integrityKeyId)))
-      .update(canonicalize(unsigned))
-      .digest('hex');
-    if (integrityHash !== expected) {
+    const rawKey = integrityKeyById(String(rawRow.integrityKeyId));
+    const expected = createHmac('sha256', rawKey).update(canonicalize(unsigned)).digest('hex');
+    let valid = hashesEqual(integrityHash, expected);
+    if (!valid && (typeof rawRow.createdAt === 'number' || typeof rawRow.createdAt === 'bigint')) {
+      // Prior releases signed String(epochMs) before SQLite NUMERIC affinity coerced the value
+      // back to an integer on insert. Accept only an exact HMAC match against the canonical
+      // ISO-8601 form or the prior numeric-string form; never skip verification.
+      const isoCreatedAt = normalizeCreatedAt(rawRow.createdAt);
+      const legacyStringCreatedAt = String(rawRow.createdAt);
+      const isoExpected = createHmac('sha256', rawKey)
+        .update(canonicalize({ ...unsigned, createdAt: isoCreatedAt }))
+        .digest('hex');
+      const legacyStringExpected = createHmac('sha256', rawKey)
+        .update(canonicalize({ ...unsigned, createdAt: legacyStringCreatedAt }))
+        .digest('hex');
+      valid =
+        hashesEqual(integrityHash, isoExpected) || hashesEqual(integrityHash, legacyStringExpected);
+    }
+    if (!valid) {
       throw new Error('Legacy AuditLog completed event integrity validation failed');
     }
   }

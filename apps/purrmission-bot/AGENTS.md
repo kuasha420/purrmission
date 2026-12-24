@@ -17,7 +17,7 @@ Use these rules when you are working inside `apps/purrmission-bot`.
 - Route all persistence through the repository layer.
 - Prefer the shared logger in `src/logging/logger.ts` over direct console calls.
 - If you touch encrypted fields or TOTP secrets, keep `ENCRYPTION_KEY` handling intact and validate failure paths.
-- Some legacy `.agent` docs still mention `src/commands/` and `src/api/`; the current paths are `src/discord/commands/` and `src/http/`.
+- Some older `.agents/` docs previously mentioned `src/commands/` and `src/api/`; the current paths are `src/discord/commands/` and `src/http/`.
 
 ## Schema and API changes
 

@@ -112,17 +112,18 @@ rotation so a successful use can re-key the credential to the active key.
 
 ## Discord Commands
 
-Purrmission exposes seven top-level Discord slash commands:
+Purrmission exposes eight top-level Discord slash commands:
 
-| Top-level Command | Purpose                                                    |
-| ----------------- | ---------------------------------------------------------- |
-| `/2fa`            | Manage personal-custody TOTP accounts                      |
-| `/resource`       | Register resources, manage fields, and manage linked 2FA   |
-| `/guardian`       | Add, remove, and list resource guardians                   |
-| `/purrmission`    | Main application subcommands (`/purrmission guardian ...`) |
-| `/access`         | Request access and approve or deny requests                |
-| `/auth`           | Approve CLI login requests                                 |
-| `/project`        | Manage project members                                     |
+| Top-level Command        | Purpose                                                    |
+| ------------------------ | ---------------------------------------------------------- |
+| `/2fa`                   | Manage personal-custody TOTP accounts                      |
+| `/resource`              | Register resources, manage fields, and manage linked 2FA   |
+| `/guardian`              | Add, remove, and list resource guardians                   |
+| `/purrmission`           | Main application subcommands (`/purrmission guardian ...`) |
+| `/access`                | Request access and approve or deny requests                |
+| `/auth`                  | Approve CLI login requests                                 |
+| `/project`               | Manage project members                                     |
+| `/check-dm-connectivity` | Verify whether the bot can send you direct messages        |
 
 ### `/2fa`
 
@@ -182,13 +183,17 @@ Purrmission exposes seven top-level Discord slash commands:
 | Remove Member | `/project member remove project_id:<id> user:@someone`                      |
 | List Members  | `/project member list project_id:<id>`                                      |
 
+### `/check-dm-connectivity`
+
+Verifies that Discord allows the bot to send you direct messages (useful before approving requests or fetching TOTP codes).
+
 ---
 
 ## Server Setup
 
 ### Prerequisites
 
-- Node.js v24.10.1 (use `nvm use` if you have nvm)
+- Node.js v24.12.0 (use `nvm use` if you have nvm; pinned in `.nvmrc`)
 - PNPM enabled (`corepack enable && corepack prepare pnpm@latest --activate`)
 - A Discord bot token ([Discord Developer Portal](https://discord.com/developers/applications))
 
@@ -227,25 +232,34 @@ tables fails closed.
 
 ### Environment Variables
 
-| Variable                       | Description                                                |
-| ------------------------------ | ---------------------------------------------------------- |
-| `DISCORD_BOT_TOKEN`            | Your Discord bot token                                     |
-| `DISCORD_CLIENT_ID`            | Your Discord application client ID                         |
-| `DISCORD_GUILD_ID`             | Guild ID for development (commands deploy here)            |
-| `APP_PORT`                     | HTTP server port (default: 3001)                           |
-| `DATABASE_URL`                 | Database URL (e.g., `file:./data/prod.db`)                 |
-| `ENCRYPTION_KEY`               | **Required** - 32-byte hex for at-rest encryption          |
-| `AUDIT_INTEGRITY_KEY`          | **Required** - purpose-specific 32-byte hex audit HMAC key |
-| `AUDIT_INTEGRITY_KEY_ID`       | Rotatable audit HMAC key identifier (default `audit-v1`)   |
-| `AUDIT_INTEGRITY_KEYS_JSON`    | Historical audit keys as `{\"key-id\":\"64-char-hex\"}`    |
-| `OUTBOX_INTEGRITY_KEY`         | **Required** - distinct 32-byte hex outbox HMAC key        |
-| `OUTBOX_INTEGRITY_KEY_ID`      | Rotatable outbox HMAC key identifier (default `outbox-v1`) |
-| `OUTBOX_INTEGRITY_KEYS_JSON`   | Historical outbox keys as `{\"key-id\":\"64-char-hex\"}`   |
-| `AUDIT_RETENTION_DAYS`         | Audit retention cutoff in days (default `365`)             |
-| `AUDIT_CHECKPOINT_INTERVAL`    | Integrity checkpoint cadence in events (default `1000`)    |
-| `EXTERNAL_API_URL`             | Public API URL (e.g., `https://purrmission.example.com`)   |
-| `CONTEXT7_API_KEY`             | Optional - API key for Context7 MCP                        |
-| `GITHUB_PERSONAL_ACCESS_TOKEN` | Optional - token for GitHub MCP tooling                    |
+| Variable                        | Description                                                            |
+| ------------------------------- | ---------------------------------------------------------------------- |
+| `DISCORD_BOT_TOKEN`             | Your Discord bot token                                                 |
+| `DISCORD_CLIENT_ID`             | Your Discord application client ID                                     |
+| `DISCORD_GUILD_ID`              | Guild ID for development (commands deploy here)                        |
+| `APP_PORT`                      | HTTP server port (default: `3000`)                                     |
+| `DATABASE_URL`                  | Database URL (e.g., `file:../data/prod.db`, resolved from `prisma/`)   |
+| `ENCRYPTION_KEY`                | **Required** - 32-byte hex for at-rest encryption                      |
+| `CREDENTIAL_HMAC_KEYS_JSON`     | **Required in prod** - JSON key ring for credential digests            |
+| `CREDENTIAL_HMAC_ACTIVE_KEY_ID` | **Required in prod** - active key ID in `CREDENTIAL_HMAC_KEYS_JSON`    |
+| `AUDIT_INTEGRITY_KEY`           | **Required** - purpose-specific 32-byte hex audit HMAC key             |
+| `AUDIT_INTEGRITY_KEY_ID`        | Rotatable audit HMAC key identifier (default `audit-v1`)               |
+| `AUDIT_INTEGRITY_KEYS_JSON`     | Historical audit keys as `{"key-id":"64-char-hex"}`                    |
+| `OUTBOX_INTEGRITY_KEY`          | **Required** - distinct 32-byte hex outbox HMAC key                    |
+| `OUTBOX_INTEGRITY_KEY_ID`       | Rotatable outbox HMAC key identifier (default `outbox-v1`)             |
+| `OUTBOX_INTEGRITY_KEYS_JSON`    | Historical outbox keys as `{"key-id":"64-char-hex"}`                   |
+| `AUDIT_RETENTION_DAYS`          | Audit retention cutoff in days (default `365`)                         |
+| `AUDIT_CHECKPOINT_INTERVAL`     | Integrity checkpoint cadence in events (default `1000`)                |
+| `BACKUP_OFFSITE_DIR`            | **Required in prod** - absolute separately mounted offsite backup path |
+| `BACKUP_ACTIVE_KEY_ID`          | **Required in prod** - active key ID in `BACKUP_ENCRYPTION_KEYS_JSON`  |
+| `BACKUP_ENCRYPTION_KEYS_JSON`   | **Required in prod** - dedicated backup AES-256-GCM key ring JSON      |
+| `BACKUP_RETENTION_DAYS`         | **Required in prod** - offsite backup retention window in days         |
+| `BACKUP_MIN_RECOVERY_COPIES`    | **Required in prod** - minimum verified copies kept during retention   |
+| `BACKUP_MAX_AGE_MINUTES`        | Maximum allowed backup age during restore verification (default `30`)  |
+| `BACKUP_MAX_DATABASE_BYTES`     | **Required in prod** - max SQLite snapshot size in bytes               |
+| `EXTERNAL_API_URL`              | Public API URL (e.g., `https://purrmission.example.com`)               |
+| `CONTEXT7_API_KEY`              | Optional - API key for Context7 MCP                                    |
+| `GITHUB_PERSONAL_ACCESS_TOKEN`  | Optional - token for GitHub MCP tooling                                |
 
 When rotating either integrity key, change the active key and ID together and retain every prior
 ID/key pair in the corresponding `*_KEYS_JSON` object. Audit keys must remain available while rows
@@ -272,15 +286,13 @@ curl https://your-server.com/health
 
 ```bash
 curl -X POST https://your-server.com/api/requests \
+  -H "Authorization: Bearer YOUR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "resourceId": "YOUR_RESOURCE_ID",
-    "apiKey": "YOUR_API_KEY",
-    "context": {
-      "action": "login",
-      "ip": "192.168.1.1"
-    },
-    "callbackUrl": "https://your-service.com/webhook"
+    "action": "secret.value.read",
+    "targetKey": "EXAMPLE_SECRET",
+    "reason": "Local development access"
   }'
 ```
 
