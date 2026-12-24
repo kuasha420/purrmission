@@ -35,13 +35,20 @@ function readKey(name: 'AUDIT_INTEGRITY_KEY' | 'OUTBOX_INTEGRITY_KEY'): Buffer {
 }
 
 export function loadAuditSecurityConfig(): AuditSecurityConfig {
+  const rawRetention = process.env.AUDIT_RETENTION_DAYS;
+  if (
+    process.env.NODE_ENV === 'production' &&
+    (rawRetention === undefined || rawRetention.trim() === '')
+  ) {
+    throw new Error('AUDIT_RETENTION_DAYS is required in production');
+  }
   const retentionDays = z.coerce
     .number()
     .int()
     .min(1)
     .max(3650)
     .default(365)
-    .parse(process.env.AUDIT_RETENTION_DAYS);
+    .parse(rawRetention?.trim() || undefined);
   const checkpointInterval = z.coerce
     .number()
     .int()

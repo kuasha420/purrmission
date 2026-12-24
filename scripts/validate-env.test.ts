@@ -119,4 +119,92 @@ DATABASE_URL="file:../data/prisma-backup.db"
       `Edge case failed but should have passed: ${result.stderr}`
     );
   });
+
+  const validProdBase = `
+NODE_ENV=production
+DISCORD_BOT_TOKEN=token123
+DISCORD_CLIENT_ID=client123
+DISCORD_GUILD_ID=guild123
+ENCRYPTION_KEY=${'a'.repeat(64)}
+DATABASE_URL="file:../data/prod.db"
+CREDENTIAL_HMAC_KEYS_JSON='{"cred-v1":"${'c'.repeat(32)}"}'
+CREDENTIAL_HMAC_ACTIVE_KEY_ID=cred-v1
+AUDIT_INTEGRITY_KEY=${'b'.repeat(64)}
+OUTBOX_INTEGRITY_KEY=${'d'.repeat(64)}
+AUDIT_RETENTION_DAYS=365
+BACKUP_ENCRYPTION_KEYS_JSON='{"backup-v1":"${'e'.repeat(64)}"}'
+BACKUP_ACTIVE_KEY_ID=backup-v1
+BACKUP_OFFSITE_DIR=/mnt/purrmission-offsite
+`;
+
+  it('should pass with a complete valid production configuration', () => {
+    const result = runValidator(validProdBase);
+    assert.strictEqual(result.status, 0, `Production config failed: ${result.stderr}`);
+    assert.ok(result.stdout.includes('validation passed'));
+  });
+
+  it('should fail in production when credential, integrity, retention, or backup keys are missing', () => {
+    const minimalProdEnv = `
+NODE_ENV=production
+DISCORD_BOT_TOKEN=token123
+DISCORD_CLIENT_ID=client123
+DISCORD_GUILD_ID=guild123
+ENCRYPTION_KEY=${'a'.repeat(64)}
+DATABASE_URL="file:../data/prod.db"
+`;
+    const result = runValidator(minimalProdEnv);
+    assert.strictEqual(result.status, 1);
+    assert.ok(result.stderr.includes('CREDENTIAL_HMAC_KEYS_JSON is required in production'));
+    assert.ok(result.stderr.includes('AUDIT_INTEGRITY_KEY is required in production'));
+    assert.ok(result.stderr.includes('OUTBOX_INTEGRITY_KEY is required in production'));
+    assert.ok(result.stderr.includes('AUDIT_RETENTION_DAYS is required in production'));
+    assert.ok(result.stderr.includes('BACKUP_ENCRYPTION_KEYS_JSON is required in production'));
+    assert.ok(result.stderr.includes('BACKUP_OFFSITE_DIR is required in production'));
+  });
+
+  it('should fail if AUDIT_INTEGRITY_KEY and OUTBOX_INTEGRITY_KEY are identical', () => {
+    const duplicateKeyEnv = validProdBase.replace(
+      `OUTBOX_INTEGRITY_KEY=${'d'.repeat(64)}`,
+      `OUTBOX_INTEGRITY_KEY=${'b'.repeat(64)}`
+    );
+    const result = runValidator(duplicateKeyEnv);
+    assert.strictEqual(result.status, 1);
+    assert.ok(result.stderr.includes('purpose-separated'));
+  });
+
+  it('should fail if CREDENTIAL_HMAC_ACTIVE_KEY_ID is absent or secret is too short', () => {
+    const badRingEnv = validProdBase
+      .replace(
+        `CREDENTIAL_HMAC_KEYS_JSON='{"cred-v1":"${'c'.repeat(32)}"}'`,
+        `CREDENTIAL_HMAC_KEYS_JSON='{"other":"short"}'`
+      )
+      .replace('CREDENTIAL_HMAC_ACTIVE_KEY_ID=cred-v1', 'CREDENTIAL_HMAC_ACTIVE_KEY_ID=cred-v1');
+    const result = runValidator(badRingEnv);
+    assert.strictEqual(result.status, 1);
+    assert.ok(result.stderr.includes('at least 32 bytes'));
+    assert.ok(result.stderr.includes('CREDENTIAL_HMAC_ACTIVE_KEY_ID is absent'));
+  });
+
+  it('should fail if BACKUP_ENCRYPTION_KEYS_JSON or BACKUP_ACTIVE_KEY_ID is invalid', () => {
+    const badBackupEnv = validProdBase
+      .replace(
+        `BACKUP_ENCRYPTION_KEYS_JSON='{"backup-v1":"${'e'.repeat(64)}"}'`,
+        `BACKUP_ENCRYPTION_KEYS_JSON='{"backup-v1":"not-hex"}'`
+      )
+      .replace('BACKUP_ACTIVE_KEY_ID=backup-v1', 'BACKUP_ACTIVE_KEY_ID=missing-key');
+    const result = runValidator(badBackupEnv);
+    assert.strictEqual(result.status, 1);
+    assert.ok(result.stderr.includes('64-character hexadecimal'));
+    assert.ok(result.stderr.includes('BACKUP_ACTIVE_KEY_ID is absent'));
+  });
+
+  it('should fail if AUDIT_RETENTION_DAYS is non-positive or non-integer', () => {
+    const badRetentionEnv = validProdBase.replace(
+      'AUDIT_RETENTION_DAYS=365',
+      'AUDIT_RETENTION_DAYS=0'
+    );
+    const result = runValidator(badRetentionEnv);
+    assert.strictEqual(result.status, 1);
+    assert.ok(result.stderr.includes('AUDIT_RETENTION_DAYS must be an integer between 1 and 3650'));
+  });
 });

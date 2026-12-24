@@ -24,6 +24,7 @@ import { createDiscordClient } from './discord/client.js';
 import { startHttpServer } from './http/server.js';
 import { getPrismaClient } from './infra/prismaClient.js';
 import { validateEncryptionConfig } from './infra/crypto.js';
+import { KeyManager } from './domain/crypto.js';
 import { StatusService } from './domain/status.js';
 import { loadAuditSecurityConfig } from './config/auditSecurity.js';
 
@@ -35,6 +36,7 @@ async function main(): Promise<void> {
 
   try {
     validateEncryptionConfig();
+    KeyManager.getActiveKeyId('startup-validation');
     loadAuditSecurityConfig();
     logger.info('✅ Encryption configuration validated');
   } catch (error) {
