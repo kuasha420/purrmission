@@ -85,12 +85,14 @@ export const pullCommand = new Command('pull')
       console.log(chalk.dim('Fetching secrets from Purrmission...'));
 
       // 1. Reveal Secrets via POST reveal endpoint (PR #158 / #130)
-      const revealBody: { keys?: string[]; grantId?: string } = {};
+      const revealBody: { keys?: string[]; grantId?: string; requestApproval?: boolean } = {};
       if (keysArray && keysArray.length > 0) {
         revealBody.keys = keysArray;
       }
       if (initialGrantId) {
         revealBody.grantId = initialGrantId;
+      } else if (keysArray && keysArray.length > 0) {
+        revealBody.requestApproval = true;
       }
 
       const res = await axios.post<{
@@ -282,7 +284,20 @@ export const pullCommand = new Command('pull')
         if (error.response?.status === 401) {
           console.error(chalk.red('Session expired or revoked. Please run `pawthy login` again.'));
         } else if (error.response?.status === 403) {
-          console.error(chalk.red('Access forbidden: Insufficient permissions or wrong audience.'));
+          const data = error.response?.data as
+            | { approvalAvailable?: boolean; message?: string }
+            | undefined;
+          if (data?.approvalAvailable && (!keysArray || keysArray.length === 0)) {
+            console.error(
+              chalk.red(
+                'Access forbidden: Direct secret read denied. Specify --keys <k1,k2> to request a scoped approval grant.'
+              )
+            );
+          } else {
+            console.error(
+              chalk.red('Access forbidden: Insufficient permissions or wrong audience.')
+            );
+          }
         } else if (error.response?.status === 404) {
           console.error(chalk.red('Project or Environment not found. It may have been deleted.'));
         } else if (error.response?.status === 405) {
