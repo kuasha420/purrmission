@@ -13,7 +13,9 @@
     "test": "node --import tsx --import ./src/test/setup.ts --test \"src/**/*.test.ts\""
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.6",
     "@fastify/formbody": "^8.0.2",
+    "@fastify/static": "^11.0.0",
     "discord.js": "^14.28.1",
     "dotenv": "^16.4.7",
     "fastify": "^5.12.10",

@@ -385,4 +385,62 @@ BACKUP_MAX_DATABASE_BYTES=10485760
     const goodRes = runValidator(goodBounds);
     assert.strictEqual(goodRes.status, 0, `Unexpected failure: ${goodRes.stderr}`);
   });
+
+  it('should fail closed in production when web OAuth is partially configured or uses HTTP', () => {
+    const partialProd = `${validProdBase}
+DISCORD_CLIENT_SECRET=super-secret
+`;
+    const partialRes = runValidator(partialProd);
+    assert.strictEqual(partialRes.status, 1);
+    assert.ok(partialRes.stderr.includes('DISCORD_OAUTH_REDIRECT_URI is required'));
+    assert.ok(partialRes.stderr.includes('PURRMISSION_WEB_ORIGIN is required'));
+    assert.ok(partialRes.stderr.includes('WEB_SESSION_DIGEST_KEY is required'));
+    assert.ok(partialRes.stderr.includes('WEB_OAUTH_ATTEMPT_KEY is required'));
+    assert.ok(partialRes.stderr.includes('WEB_CSRF_HMAC_KEY is required'));
+
+    const httpProd = `${validProdBase}
+DISCORD_CLIENT_SECRET=super-secret
+DISCORD_OAUTH_REDIRECT_URI=http://localhost:3000/api/auth/discord/callback
+PURRMISSION_WEB_ORIGIN=http://localhost:5173
+WEB_SESSION_DIGEST_KEY=${'1'.repeat(64)}
+WEB_OAUTH_ATTEMPT_KEY=${'2'.repeat(64)}
+WEB_CSRF_HMAC_KEY=${'3'.repeat(64)}
+`;
+    const httpRes = runValidator(httpProd);
+    assert.strictEqual(httpRes.status, 1);
+    assert.ok(httpRes.stderr.includes('PURRMISSION_WEB_ORIGIN must use https: in production'));
+    assert.ok(httpRes.stderr.includes('DISCORD_OAUTH_REDIRECT_URI must use https: in production'));
+  });
+
+  it('should pass with valid purpose-separated web OAuth production config and reject key reuse', () => {
+    const validWebProd = `${validProdBase}
+DISCORD_CLIENT_SECRET=super-secret
+DISCORD_OAUTH_REDIRECT_URI=https://app.purrmission.dev/api/auth/discord/callback
+PURRMISSION_WEB_ORIGIN=https://app.purrmission.dev
+WEB_SESSION_IDLE_TTL_SECONDS=1800
+WEB_SESSION_ABSOLUTE_TTL_SECONDS=43200
+WEB_OAUTH_ATTEMPT_TTL_SECONDS=600
+WEB_SESSION_DIGEST_KEY=${'1'.repeat(64)}
+WEB_OAUTH_ATTEMPT_KEY=${'2'.repeat(64)}
+WEB_CSRF_HMAC_KEY=${'3'.repeat(64)}
+`;
+    const goodRes = runValidator(validWebProd);
+    assert.strictEqual(goodRes.status, 0, `Valid web OAuth prod failed: ${goodRes.stderr}`);
+
+    const reusedWebKey = validWebProd.replace(
+      `WEB_CSRF_HMAC_KEY=${'3'.repeat(64)}`,
+      `WEB_CSRF_HMAC_KEY=${'1'.repeat(64)}`
+    );
+    const reuseRes = runValidator(reusedWebKey);
+    assert.strictEqual(reuseRes.status, 1);
+    assert.ok(reuseRes.stderr.includes('must be purpose-separated'));
+
+    const reusedAppKey = validWebProd.replace(
+      `WEB_SESSION_DIGEST_KEY=${'1'.repeat(64)}`,
+      `WEB_SESSION_DIGEST_KEY=${'a'.repeat(64)}`
+    );
+    const appReuseRes = runValidator(reusedAppKey);
+    assert.strictEqual(appReuseRes.status, 1);
+    assert.ok(appReuseRes.stderr.includes('must not reuse ENCRYPTION_KEY'));
+  });
 });

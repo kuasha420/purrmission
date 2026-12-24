@@ -78,7 +78,10 @@ type SafeAuditPayload = Partial<
     | 'url'
     | 'status'
     | 'resourceId'
-    | 'error',
+    | 'error'
+    | 'purpose'
+    | 'rotatedFromSessionId'
+    | 'revokedBearerCount',
     SafePayloadValue
   >
 >;
@@ -91,6 +94,18 @@ export const AUDIT_EVENT_CATALOG = {
   AUTH_SESSION_EXCHANGE: 'AUTHENTICATION',
   AUTH_SESSION_EXPIRE: 'AUTHENTICATION',
   AUTH_SESSION_CLEANUP: 'AUTHENTICATION',
+  WEB_OAUTH_START: 'AUTHENTICATION',
+  WEB_OAUTH_SUCCESS: 'AUTHENTICATION',
+  WEB_OAUTH_FAILURE: 'AUTHENTICATION',
+  WEB_OAUTH_REPLAY: 'AUTHENTICATION',
+  WEB_SESSION_CREATE: 'AUTHENTICATION',
+  WEB_SESSION_ROTATE: 'AUTHENTICATION',
+  WEB_SESSION_EXPIRE: 'AUTHENTICATION',
+  WEB_SESSION_REVOKE: 'AUTHENTICATION',
+  WEB_SESSION_LOGOUT: 'AUTHENTICATION',
+  WEB_BEARER_MINT: 'AUTHENTICATION',
+  WEB_BEARER_USE: 'AUTHENTICATION',
+  WEB_BEARER_REVOKE: 'AUTHENTICATION',
   CREDENTIAL_USE: 'AUTHENTICATION',
   CREDENTIAL_ROTATE: 'AUTHENTICATION',
   CREDENTIAL_REVOKE: 'AUTHENTICATION',
@@ -159,6 +174,18 @@ const PAYLOAD_FIELDS_BY_EVENT = {
   AUTH_SESSION_EXCHANGE: keys('credentialId'),
   AUTH_SESSION_EXPIRE: keys('throttled'),
   AUTH_SESSION_CLEANUP: keys('deletedCount'),
+  WEB_OAUTH_START: keys('purpose'),
+  WEB_OAUTH_SUCCESS: keys('purpose', 'rotatedFromSessionId'),
+  WEB_OAUTH_FAILURE: keys('purpose', 'reason'),
+  WEB_OAUTH_REPLAY: keys('purpose', 'reason'),
+  WEB_SESSION_CREATE: keys('purpose'),
+  WEB_SESSION_ROTATE: keys('purpose', 'rotatedFromSessionId'),
+  WEB_SESSION_EXPIRE: keys('reason'),
+  WEB_SESSION_REVOKE: keys('reason', 'revokedBearerCount'),
+  WEB_SESSION_LOGOUT: keys('revokedBearerCount'),
+  WEB_BEARER_MINT: keys('audience', 'expiresAt'),
+  WEB_BEARER_USE: keys('audience', 'throttled'),
+  WEB_BEARER_REVOKE: keys('reason'),
   CREDENTIAL_USE: keys('credentialId', 'legacy', 'throttled'),
   CREDENTIAL_ROTATE: keys('credentialId'),
   CREDENTIAL_REVOKE: keys('credentialId'),

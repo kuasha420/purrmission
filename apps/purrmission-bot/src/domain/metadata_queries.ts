@@ -548,6 +548,8 @@ export const METADATA_CAPABILITY_EXCLUSIONS = {
   'resource.create': 'Global Resource collection operation; there is no existing Resource target.',
   'grant.consume': 'Approval Grant operation; grant metadata is not one of these DTO targets.',
   'audit.own.read': 'Authenticated Subject operation; it is not an object metadata capability.',
+  'session.view-own': 'Authenticated Subject operation; it is not an object metadata capability.',
+  'session.revoke-own': 'Authenticated Subject operation; it is not an object metadata capability.',
   'token.manage-own': 'Authenticated Subject operation; it is not an object metadata capability.',
   'callback.destination.manage': 'Resource-scoped callback destination management capability.',
   'callback.destination.verify':

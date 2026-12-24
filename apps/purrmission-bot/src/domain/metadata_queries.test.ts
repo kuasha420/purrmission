@@ -297,6 +297,8 @@ describe('adapter-neutral metadata query contracts', () => {
       'grant.consume',
       'project.create',
       'resource.create',
+      'session.revoke-own',
+      'session.view-own',
       'token.manage-own',
     ]);
     for (const reason of Object.values(METADATA_CAPABILITY_EXCLUSIONS)) {
